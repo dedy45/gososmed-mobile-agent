@@ -27,6 +27,9 @@ keystore/
 
 # Internal developer scratchpad, audit trails, and agent working files (Public hygiene)
 .audit/
+.serena/
 docs/5-testing/
 docs/contracts/
+docs/plans/
 docs/superpowers/
+docs/DB-AND-API-MAP.md

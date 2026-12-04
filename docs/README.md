@@ -2,7 +2,7 @@
 
 Selamat datang di pusat dokumentasi resmi dan pusat transparansi (*Trust Center*) **GoSosmed Mobile Agent** (*BYOD Local Device Bridge*).
 
-Aplikasi ini adalah jembatan otomasi perangkat Android berbasis Kotlin murni yang berjalan langsung di ponsel pengguna, menghubungkan perangkat secara *outbound* (keluar) melalui koneksi WebSocket aman ke infrastruktur backend GoSosmed, dan mengeksekusi otomatisasi media sosial secara deterministik.
+Aplikasi ini adalah jembatan otomasi perangkat Android berbasis Kotlin murni yang berjalan langsung di ponsel pengguna, menghubungkan perangkat secara *outbound* (keluar) melalui koneksi WebSocket TLS aman ke backend GoSosmed, dan mengeksekusi otomasi UI secara deterministik.
 
 ---
 
@@ -12,99 +12,95 @@ Aplikasi ini meminta izin tingkat tinggi di sistem operasi Android, terutama **A
 
 1. **Kode Sumber Terbuka Penuh (Apache-2.0)**: Seluruh baris kode pada repositori ini dapat diaudit secara bebas oleh pengguna, tim keamanan, maupun peneliti independen.
 2. **Nol Pelacak & Nol Iklan Pihak Ketiga**: Aplikasi ini **100% bebas dari SDK periklanan (AdMob), pelacak perilaku (Google Analytics/AppsFlyer), maupun library crash reporting komersial**. Privasi ponsel dan akun media sosial Anda sepenuhnya terlindungi.
-3. **Nol Library Native Pihak Ketiga (.so)**: Aplikasi ini tidak menimbun puluhan megabyte library C++ eksternal yang tidak dapat diaudit. Seluruh fungsi encoding video mengandalkan chip silikon hardware Android bawaan (`android.media.MediaCodec`).
-4. **Pemisahan Batas Sistem (Boundary Discipline)**: Repositori ini hanya berisi aplikasi klien Android. Kode backend, dashboard web, dan basis data dikelola di repositori terpisah. Dokumen internal pengembang, log audit lokal, dan catatan kerja privat diabaikan oleh git (`.gitignore`) dan tidak pernah dilacak ke publik.
+3. **Nol Library Native Pihak Ketiga Tidak Teraudit untuk Video**: Encoding video hardware mengandalkan chip silikon hardware Android bawaan (`android.media.MediaCodec`) tanpa bundling binary `.so` ffmpeg/scrcpy. (Dependensi `conscrypt-android` hanya dipakai untuk TLS 1.3 pairing ADB standar Android.)
+4. **Redaksi Sandi & Isolasi Galeri**: Seluruh node input berstatus `isPassword == true` otomatis diredaksi menjadi `[REDACTED]`. Penghapusan media (`cleanupMedia`) dibatasi ketat pada berkas staging berawalan `gosmed_*`, `reel_*`, dan `staged_*`—foto dan video pribadi pengguna (`IMG_*`, `VID_*`, WhatsApp) tidak pernah disentuh.
+5. **Pemisahan Batas Sistem (Boundary Discipline)**: Repositori ini hanya berisi aplikasi klien Android. Kode backend, dashboard web, dan basis data dikelola di repositori privat terpisah. Dokumen perencanaan kerja lokal, skema internal backend, dan log audit diabaikan oleh `.gitignore` dan tidak dipublikasikan ke repositori ini.
 
 ---
 
 ## 🧰 Katalog Lengkap Tools & Kapabilitas APK (Keterbukaan Jujur)
 
-Berikut adalah daftar lengkap seluruh *tools* dan kemampuan perintah yang dapat dijalankan oleh APK ini, beserta fungsi nyata, izin yang dibutuhkan, dan batasan keamanannya:
+Berikut adalah daftar kapabilitas dan perintah aktual yang terimplementasi pada `AgentCommand.kt` dan `ProtocolV2.kt`, beserta izin yang dibutuhkan dan batasan keamanannya:
 
-### 1. Otomasi UI & Pemeriksaan Layar (Protocol v2)
-
-| Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
-|---|---|---|---|
-| `observe` | Aksesibilitas | Mengumpulkan pohon elemen hierarki UI layar aktif, orientasi, resolusi layar, hash integritas pohon elemen, dan tangkapan layar terkompresi. | Tidak pernah membaca layar saat aplikasi target ditandai `FLAG_SECURE` (aplikasi perbankan/kata sandi). Field kata sandi disamarkan otomatis menjadi `[REDACTED]`. |
-| `resolve` | Tidak butuh | Menilai kandidat elemen UI menggunakan 8-tier scoring selektor berbasis teks, ID resource, atau deskripsi konten. | Berhenti aman bila ada dua elemen yang membingungkan (*zero ambiguous taps*) untuk mencegah salah klik. |
-| `actNode` / `actAndVerify` | Aksesibilitas | Mengeksekusi pengetukan native (`ACTION_CLICK`), pengisian teks, atau scroll pada elemen yang terverifikasi, lalu menunggu layar stabil (*settle*). | Memeriksa kecocokan hash pohon layar (`tree_hash`) sebelum klik dieksekusi. Bila layar bergeser, aksi ditolak demi keamanan. |
-| `waitForNode` / `waitForScreen` | Aksesibilitas | Menunggu elemen UI tertentu muncul atau layar berpindah aplikasi target secara in-memory. | Dilengkapi batas waktu mati (*timeout*) maksimal 15 detik agar tidak memicu ANR. |
-| `cancelAction` | Tidak butuh | Membatalkan aksi asinkron yang sedang berjalan di memori seketika. | Hanya membatalkan aksi in-flight yang cocok dengan `request_id` target. |
-
-### 2. Navigasi Sistem & Layar
+### 1. Otomasi Deterministik & Pemeriksaan Layar (Protocol v2)
 
 | Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
 |---|---|---|---|
-| `back` | Aksesibilitas | Menekan tombol Kembali (*Back*) sistem Android (`GLOBAL_ACTION_BACK`). | Standar navigasi global sistem OS. |
-| `home` | Aksesibilitas | Menekan tombol Beranda (*Home*) sistem Android (`GLOBAL_ACTION_HOME`). | Mengembalikan tampilan ke launcher utama. |
-| `recents` | Aksesibilitas | Membuka layar Recent Apps / Multitasking Switcher (`GLOBAL_ACTION_RECENTS`). | Menampilkan daftar aplikasi aktif. |
-| `wake` | WakeLock | Menyalakan layar bila padam atau mengunci layar bila aktif. | Menggunakan wakelock resmi bertenggang 1 detik agar hemat daya baterai. |
-| `notify` | Aksesibilitas | Membuka panel notifikasi sistem Android. | Hanya membuka tray notifikasi sistem. |
+| `observe` | Aksesibilitas | Mengumpulkan pohon elemen hierarki multi-window, orientasi, metrik layar, `tree_hash`, `screen_fingerprint`, dan tangkapan layar terkuantisasi (JPEG/PNG). | Tidak dapat membaca konten jendela `FLAG_SECURE`; kolom kata sandi otomatis diredaksi `[REDACTED]`. |
+| `resolve` | Tidak butuh | Menilai kandidat elemen UI secara deterministik berdasarkan selektor teks, `resource_id`, `content_desc`, dan relasi spasial. | Berhenti aman (`ambiguous`) bila kandidat memiliki skor terlalu dekat (*zero ambiguous taps*). |
+| `actNode` / `actAndVerify` | Aksesibilitas | Mengeksekusi aksi native (`ACTION_CLICK`, `ACTION_SET_TEXT`, dll.) atau fallback gestur pada node teresolusi, lalu memverifikasi transisi layar (`settle`). | Wajib menyertakan `snapshot_id` aktif (TTL 30 detik), memvalidasi `tree_hash`, dan dijaga `MutationGuard` + `submit_barrier`. |
+| `scrollUntilVisible` | Aksesibilitas | Menggulir layar berulang secara lokal hingga node target muncul di viewport aman. | Dibatasi `max_scrolls` dan `deadline_ms`. |
+| `waitForNode` / `waitForScreen` | Aksesibilitas | Menunggu kemunculan node atau stabilitas transisi layar secara in-memory (polling adaptif 50–200 ms). | Dibatasi `timeout_ms` dan `deadline_ms`, dapat dibatalkan kapan saja via `cancelAction`. |
+| `executeBatch` | Aksesibilitas | Menjalankan serangkaian langkah otomasi berurutan di perangkat secara deterministik dengan telemetri `stepTrajectory`. | Berhenti aman pada langkah gagal (`batch_step_failed`) dan tunduk batas `timeout_total_ms`. |
+| `cancelAction` | Tidak butuh | Membatalkan aksi asinkron Protocol v2 yang sedang berjalan di memori seketika. | Hanya membatalkan `target_request_id` yang sedang terdaftar di `CommandCancellationRegistry`. |
+| `startDebugFrames` / `stopDebugFrames` | Aksesibilitas | Mengaktifkan atau menghentikan antrean frame debug berpasangan (`frame_meta` JSON + binary JPEG murni). | Antrean memori terbatas (*drop-newest* / 1-in-flight `FrameFlow`), nol penulisan ke disk, format WebP ditolak. |
 
-### 3. Kontrol Gestur & Sentuhan Interaktif
-
-| Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
-|---|---|---|---|
-| `tap` | ADB / Aksesibilitas | Mengetuk koordinat piksel tertentu `(x, y)` pada layar. | Mengutamakan shell ADB `input tap` bila UID 2000 terhubung, fallback ke gestur aksesibilitas. |
-| `swipe` | ADB / Aksesibilitas | Menggeser atau menggulir layar dari titik `(x1, y1)` ke `(x2, y2)` dengan durasi milidetik yang ditentukan. | Dibatasi rentang durasi 50–2000 ms agar gerakan tetap wajar dan tidak merusak UI. |
-| `setText` / `replaceText` | Aksesibilitas | Mengetikkan teks ke dalam kolom input formulir yang sedang fokus. | Hanya dapat mengetik pada elemen yang berstatus `isEditable == true`. |
-
-### 4. Siklus Hidup Aplikasi & Pementasan Media
+### 2. Observasi AI Vision & Aksi Cepat (Protocol v1)
 
 | Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
 |---|---|---|---|
-| `startApp` | Package Visibility | Membuka aplikasi media sosial target (TikTok, Instagram, YouTube, Facebook, Threads) menggunakan intent resmi. | Menggunakan izin overlay 1x1 untuk pengecualian Background Activity Launch (BAL) di Android 10+. |
-| `killApp` | Aksesibilitas / Shell | Menutup proses aplikasi target untuk membebaskan RAM dan mencegah freeze. | Tanpa ADB, hanya bisa memanggil `killBackgroundProcesses`. Dengan ADB UID 2000, dapat menjalankan `am force-stop` tuntas. |
-| `hasPackage` / `listPackages` | Package Visibility | Memeriksa apakah aplikasi media sosial terpasang di perangkat. | Hanya membaca daftar paket yang relevan dengan otomatisasi media sosial. |
-| `stageMedia` | Internet / Storage | Mengunduh video/foto konten resmi dari server langsung ke galeri HP (`MediaStore`). | Memvalidasi kecocokan checksum SHA-256 sebelum file didaftarkan ke galeri perangkat. |
-| `cleanupMedia` | Storage | Menghapus file sementara/staging setelah posting selesai agar penyimpanan HP tidak penuh. | Hanya menghapus file yang sebelumnya diunduh oleh agen GoSosmed di folder staging. |
+| `annotatedScreenshot` | Aksesibilitas | Mengambil tangkapan layar dengan kotak Set-of-Marks bernomor `[1]`, `[2]` + JSON elemen interaktif, mendukung pemotongan `roi`. | Skala koordinat terikat ke `DisplayMetrics` layar fisik; resource bitmap langsung di-recycle di blok `finally`. |
+| `clickAndWait` | Aksesibilitas | Mengetuk elemen target lalu menunggu kondisi transisi layar dalam satu siklus memori perangkat. | Menghindari loop polling berulang lintas jaringan. |
+| `waitForNode` / `waitForSettle` | Aksesibilitas | Menunggu kemunculan elemen atau redanya animasi UI langsung di memori perangkat. | Dibatasi timeout eksplisit. |
+| `nodeInspector` | Aksesibilitas | Mengambil atribut lengkap satu node (`class`, `text`, `content_desc`, `resource_id`, `bounds`, `center`, flag interaktif) tanpa dump XML penuh. | Kolom sandi otomatis diredaksi; hanya mengembalikan 1 node tercocok. |
+| `checkSecurityChallenge` | Aksesibilitas | Mendeteksi dialog CAPTCHA, Puzzle Slide, 2FA, atau Checkpoint akun di memori perangkat. | Mengembalikan sinyal `human_intervention_required: true` agar otomasi berhenti (*fail-closed*). |
+| `dump` / `dumpWindows` / `screenshot` / `package` | Aksesibilitas | Perintah observasi legacy v1 untuk kompatibilitas mundur (XML uiautomator, daftar window, tangkapan layar base64, paket foreground). | `dump` dan `screenshot` berstatus deprecated untuk alur AI baru; gunakan `observe` atau `annotatedScreenshot`. |
 
-### 5. Remote Live Streaming & Kontrol Browser (Dual-Mode)
-
-| Fitur / Mode | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
-|---|---|---|---|
-| **Live Stream JPEG (1–2 FPS)** | Aksesibilitas | Mengalirkan tangkapan layar berpasangan (`frame_meta` JSON + binary JPEG murni) untuk pemantauan hemat kuota. | Menggunakan kendali 1-in-flight flow control (`FrameFlow`). Frame baru otomatis di-drop bila browser belum siap. |
-| **MediaCodec H.264 (30–60 FPS)** | MediaProjection | Streaming video hardware zero-copy Surface H.264 dengan eliminasi jeda 250ms (`SpsFix`). | **Wajib Default OFF**. Memerlukan persetujuan dialog sistem OS `MediaProjection` dari pengguna setiap kali dinyalakan. |
-| **Direct Local Web Server (Port 8765)** | Internet Lokal | Menyajikan web viewer interaktif langsung dari HP ke browser PC di jaringan Wi-Fi lokal yang sama. | **Hanya Aktif** bila toggle Remote dinyalakan DAN Aksesibilitas aktif DAN Wireless Debugging aktif. |
-
-### 6. Transport Shell ADB Mandiri (UID 2000)
+### 3. Navigasi Sistem, Gestur & Input Teks
 
 | Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
 |---|---|---|---|
-| `adbPair` | Wi-Fi Multicast | Memulai alur pairing ADB nirkabel lokal menggunakan protokol TLS + SPAKE2. | Bekerja sepenuhnya di dalam loopback lokal HP tanpa aplikasi pihak ketiga (Shizuku sudah dihapus). |
-| `shell` | Shell ADB | Menjalankan perintah sistem Android tingkat lanjut dengan hak UID 2000 setara kabel USB. | **Daftar Putih Ketat**: Hanya 8 biner yang diizinkan (`am`, `input`, `pm`, `dumpsys`, `wm`, `settings`, `cmd`, `monkey`). Perintah berbahaya seperti `rm -rf`, `reboot`, atau `su` **DITOLAK KERAS**. |
+| `back` / `home` / `recents` / `notify` | Aksesibilitas | Menekan tombol sistem Android (`GLOBAL_ACTION_BACK`, `HOME`, `RECENTS`, `NOTIFICATIONS`). | Standar navigasi global OS Android. |
+| `tap` / `tapByText` / `tapFirstClickable` / `swipe` | ADB / Aksesibilitas | Mengetuk koordinat/elemen atau menggeser layar `(x1, y1) -> (x2, y2)`. | Mengutamakan `input` ADB UID 2000 bila aktif, fallback ke `dispatchGesture()` aksesibilitas. |
+| `setText` / `replaceText` | Aksesibilitas (+ADB opsional) | Mengisi teks ke kolom input aktif; `replaceText` membersihkan kolom, menyembunyikan keyboard, atau mengirim `KEYCODE_ENTER` bila `submit: true`. | Hanya berjalan pada node input yang valid/fokus. |
+| `setClipboard` / `copyText` / `pasteText` / `eraseText` | Clipboard / Aksesibilitas | Mengelola clipboard sistem, menyalin/menempel teks pada node target, atau menghapus $N$ karakter ke belakang. | `setClipboard` berjalan *service-free*; `pasteText` memakai `ACTION_PASTE` dengan fallback keyevent `279`. |
+| `volume_up` / `volume_down` / `power` / `rotate` | Aksesibilitas / Remote Control | Mengontrol volume, tombol daya, dan rotasi layar. | Dieksekusi melalui `RemoteControlManager`. |
+| `wake` | WakeLock / ADB | Menyalakan layar saat padam untuk kesiapan sesi otomasi. | Menggunakan wakelock resmi bertenggang atau `input keyevent` ADB; tidak dapat membuka kunci PIN/pola pengguna. |
+
+### 4. Siklus Hidup Aplikasi, Media & Kontrol Layar
+
+| Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
+|---|---|---|---|
+| `startApp` / `killApp` | Package / Overlay / ADB | Membuka aplikasi target (dengan verifikasi foreground) atau menghentikan proses aplikasi. | `startApp` memakai overlay 1×1 untuk pengecualian BAL Android 10+ bila tanpa ADB; `am force-stop` penuh hanya aktif bila ADB UID 2000 terhubung. |
+| `hasPackage` / `listPackages` | Package Visibility | Memeriksa ketersediaan paket atau daftar aplikasi launcher terpasang (*service-free*). | Hanya membaca informasi paket launcher melalui `PackageManager`. |
+| `stageMedia` / `scanMedia` / `addMedia` / `cleanupMedia` | Internet / Storage | Mengunduh aset media ke galeri (`MediaStore`), memicu `MediaScanner`, dan membersihkan berkas staging sementara. | `stageMedia` memvalidasi checksum SHA-256 & byte length; `cleanupMedia` **hanya** menghapus awalan `gosmed_*`, `reel_*`, `staged_*`. |
+| `globalDim` / `setDisplayPower` / `displaySize` / `displayDensity` / `restartSystemUi` | Shell ADB (UID 2000) | Mengatur kecerahan redup (1%), daya tampilan headless, ukuran/DPI layar (`wm`), atau me-restart `SystemUI`. | Berjalan *service-free*; membutuhkan sesi ADB lokal aktif untuk perubahan level sistem. |
+
+### 5. Remote Live Streaming & Web Viewer Lokal (`LocalWebServer`)
+
+| Tool / Fitur | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
+|---|---|---|---|
+| `startLocalServer` / `stopLocalServer` | Internet Lokal (Wi-Fi) | Menyalakan atau menghentikan server HTTP/WS lokal (`8765`) dan HTTPS/WSS WebCodecs (`8766`) di LAN Wi-Fi. | **Default OFF**. Hanya aktif saat toggle Remote dinyalakan + Aksesibilitas & Wireless Debugging aktif. |
+| **MediaCodec H.264 / HEVC (30–60 FPS)** | MediaProjection | Streaming layar hardware zero-copy Surface dengan eliminasi jeda reordering (`SpsFix`). | Memerlukan persetujuan dialog sistem `MediaProjection` dari pengguna. Dilindungi PIN 6 digit acak, cookie 192-bit `HttpOnly`, validasi `Origin`, batas 4 klien WS, dan *path confinement* penyimpanan publik (`/sdcard`, `/storage/emulated`). |
+
+### 6. Transport Shell ADB Mandiri (UID 2000) & Diagnostik
+
+| Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
+|---|---|---|---|
+| `ping` / `health` / `capabilities` | Tidak butuh (*service-free*) | Mengecek koneksi hidup, kesehatan subsistem, dan kapabilitas runtime perangkat (`protocol_versions: [1, 2]`). | Tidak memerlukan `AccessibilityService` aktif agar status perangkat tetap terpantau jujur. |
+| `adbPair` | Wi-Fi Multicast | Memulai atau memeriksa status pairing ADB nirkabel lokal (`127.0.0.1`) memakai TLS + SPAKE2 (`libadb-android`). | Berjalan lokal di loopback HP tanpa aplikasi pihak ketiga (Shizuku sudah dihapus sejak v0.9.0). |
+| `shell` | Shell ADB (UID 2000) | Menjalankan perintah shell Android dengan hak `shell` (UID 2000). | **Penjaga Keamanan (`PrivilegedShell`)**: Memblokir biner destruktif di `BLOCKED_BINARIES` (`reboot`, `poweroff`, `halt`, `dd`, `mkfs*`, `fastboot`, `insmod`, `su`, `magisk`, `run-as`, dll.) serta pola berbahaya `BLOCKED_PATTERNS` (`sys.powerctl`, `rm -r` pada `/`, `/data`, `/system`, `/sdcard`, dll.). Tidak pernah berjalan sebagai root. |
 
 ---
 
 ## 🗺️ Peta Dokumentasi Publik
 
-Dokumentasi repositori ini distrukturkan secara terpisah dan runtut agar mudah dipelajari:
+Dokumentasi publik repositori ini disusun terstruktur agar mudah diaudit oleh pengguna, developer, maupun peneliti keamanan:
 
-### 1. Panduan Pengguna & Operasional (How-To Guides)
-- **[SETUP-3-LANGKAH.md](SETUP-3-LANGKAH.md)**: Panduan visual 3 langkah mengaktifkan izin Aksesibilitas, izin Overlay (tampilkan di atas aplikasi lain), dan pairing ADB lokal nirkabel.
-- **[PAIRING-FLOW.md](PAIRING-FLOW.md)**: Panduan menghubungkan HP ke server melalui 1-tap deep link (`gososmed://pair`) atau kode pairing 8-karakter.
+### 1. Panduan Pengguna & Operasional
+- **[SETUP-3-LANGKAH.md](SETUP-3-LANGKAH.md)**: Panduan 3 langkah mengaktifkan izin Aksesibilitas, izin Overlay (*Display over other apps*), dan pairing ADB nirkabel lokal.
+- **[PAIRING-FLOW.md](PAIRING-FLOW.md)**: Alur pairing HP ke server GoSosmed (`gososmed://pair` / kode 8-karakter) serta pairing ADB lokal via notifikasi.
 
-### 2. Spesifikasi Teknis & Protokol Komunikasi (Reference)
-- **[AGENT-COMMAND-CONTRACT.md](AGENT-COMMAND-CONTRACT.md)**: Kontrak kawat resmi protokol komunikasi WebSocket (amplop JSON, daftar 22 perintah, Two-Message JPEG protocol, dan kontrol sentuh realtime).
-- **[TRANSPORT-ADB-LOKAL.md](TRANSPORT-ADB-LOKAL.md)**: Penjelasan arsitektur klien ADB tertanam (UID 2000) di dalam APK tanpa ketergantungan tool eksternal.
-- **[DB-AND-API-MAP.md](DB-AND-API-MAP.md)**: Pemetaan keterkaitan antara field database backend, endpoint API, dan perintah agen di HP.
-- **`contracts/`**: Kumpulan berkas *fixture* JSON kanonikal (`v1-fixtures.json`, `v2-fixtures.json`, `capability-fixture.json`) untuk validasi protokol.
+### 2. Keamanan, Arsitektur & Spesifikasi Protokol
+- **[SECURITY.md](SECURITY.md)**: *Threat model* server lokal (`LocalWebServer`), prinsip Kerckhoffs, autentikasi PIN 6-digit, validasi `Origin`, dan *path confinement*.
+- **[AGENT-COMMAND-CONTRACT.md](AGENT-COMMAND-CONTRACT.md)**: Kontrak kawat publik komunikasi WebSocket antara agent APK dan server (handshake `register`, `capabilities`, Protocol v1 & v2, 19 `reason_code`, dan Two-Message JPEG protocol).
+- **[TRANSPORT-ADB-LOKAL.md](TRANSPORT-ADB-LOKAL.md)**: Arsitektur transport ADB lokal tertanam (UID 2000) tanpa aplikasi pihak ketiga.
 
-### 3. Panduan Pengembang & Kompilasi (Development)
-- **[TOOLCHAIN-LOKAL.md](TOOLCHAIN-LOKAL.md)**: Spesifikasi toolchain resmi (JDK 17, Gradle 8.9, Android SDK 34) untuk memproduksi build yang 100% identik dengan GitHub Actions CI.
-- **[F0-LIBRARY-VALIDATION.md](F0-LIBRARY-VALIDATION.md)**: Catatan evaluasi dan pembuktian empiris pemilihan library pairing ADB nirkabel.
-- **[SHIZUKU-TRANSPORT.md](SHIZUKU-TRANSPORT.md)**: Catatan arsip sejarah migrasi pelepasan Shizuku v0.8.0 menuju transport ADB lokal mandiri v0.9.0.
-
-### 4. Rancang Bangun & Rencana Arsitektur (`plans/`)
-Seluruh dokumen perencanaan dan desain teknis dikumpulkan secara rapi di dalam direktori `docs/plans/`:
-- **[plans/PLAN-REMOTE-CONTROLLER-STREAMING-MEDIACODEC.md](plans/PLAN-REMOTE-CONTROLLER-STREAMING-MEDIACODEC.md)**: Rancang bangun lengkap engine video hardware MediaCodec H.264 zero-copy dan eliminasi latency WebCodecs.
-- **[plans/ANALISIS-WEB-VIEWER-BROWSER-TANPA-INSTALL.md](plans/ANALISIS-WEB-VIEWER-BROWSER-TANPA-INSTALL.md)**: Analisis trilemma remote control tanpa instalasi di Windows, komparasi Tango Web, ws-scrcpy, dan audit biner iMyFone MirrorTo.
-- **[plans/PLAN-DETERMINISTIC-ANDROID-PORTAL.md](plans/PLAN-DETERMINISTIC-ANDROID-PORTAL.md)**: Fondasi arsitektur Portal Deterministik Protocol v2 (8-tier selector, submit barrier, single mutation guard).
-- **[plans/KOTLIN-PERFORMANCE-AND-REMOTE-CONTROL-ARCHITECTURE.md](plans/KOTLIN-PERFORMANCE-AND-REMOTE-CONTROL-ARCHITECTURE.md)**: Optimalisasi performa pemrosesan pohon elemen UI dan Set-of-Marks.
-- **[plans/2026-10-22-remote-controller-mediacodec-dashboard.md](plans/2026-10-22-remote-controller-mediacodec-dashboard.md)**: Rencana integrasi kartu Remote Controller di dashboard Kotlin dan pengujian hybrid dual-mode.
-
-### 5. Laporan Pengujian & Jaminan Mutu (`5-testing/`)
-- **`5-testing/`**: Laporan audit verifikasi pengujian perangkat fisik, verifikasi 7 Quality Gates Protocol v2, dan penanganan stabilisasi memory leak Android.
+### 3. Panduan Pengembang, Integrasi AI & Referensi Sejarah
+- **[TOOLCHAIN-LOKAL.md](TOOLCHAIN-LOKAL.md)**: Spesifikasi toolchain resmi (JDK 17, Gradle 8.9, Android SDK 34) agar build lokal identik dengan GitHub Actions CI.
+- **[F0-LIBRARY-VALIDATION.md](F0-LIBRARY-VALIDATION.md)**: Catatan evaluasi dan bukti pemilihan library `libadb-android`.
+- **[SHIZUKU-TRANSPORT.md](SHIZUKU-TRANSPORT.md)**: Arsip sejarah desain v0.8.0 sebelum Shizuku dihapus total pada v0.9.0.
+- **[SKILL.md (GoSosmed Mobile MCP)](../skills/gososmed-mobile-mcp/SKILL.md)**: Panduan operasional kanonik untuk AI Agent yang terhubung ke perangkat melalui GoSosmed MCP Hub.
 
 ---
 
@@ -112,12 +108,12 @@ Seluruh dokumen perencanaan dan desain teknis dikumpulkan secara rapi di dalam d
 
 Proyek ini menerapkan aturan rilis ketat untuk menjamin keamanan pengguna:
 1. **Pemisahan Kanal Rilis**:
-   - `vX.Y.Z`: Rilis **STABIL** untuk pengguna akhir, wajib telah diuji langsung pada ponsel fisik nyata dan dicatat pada `CHANGELOG.md`.
+   - `vX.Y.Z`: Rilis **STABIL** untuk pengguna akhir, wajib telah diuji langsung pada ponsel fisik nyata dan dicatat pada [CHANGELOG.md](../CHANGELOG.md).
    - `vX.Y.Z-dev.N`: Rilis **DEV** (prerelease) untuk pengujian pengembang.
 2. **Integritas Tanda Tangan APK**:
    - Seluruh rilis resmi ditandatangani melalui GitHub Actions menggunakan APK Signature Scheme v2/v3 dengan verifikasi `apksigner verify`. Keystore signing tidak pernah disimpan di repositori git publik.
-3. **Penyelidikan Mandiri**:
-   - Kompilasi dan pengujian unit dapat dilakukan secara mandiri di komputer Anda menggunakan perintah:
+3. **Verifikasi Mandiri**:
+   - Kompilasi dan pengujian unit JVM dapat dijalankan secara mandiri menggunakan perintah:
      ```bash
      gradle testDebugUnitTest assembleDebug
      ```

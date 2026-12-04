@@ -70,20 +70,21 @@ bisa diganti tanpa menyentuh pemanggil.
 
 ### 4.1 Library dan dependensi
 
-```gradle
+```kotlin
 // settings.gradle.kts — repository WAJIB di sini, bukan di modul app
 dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
         mavenCentral()
-        maven { url "https://jitpack.io" }   // BARU
+        maven { url = uri("https://jitpack.io") }
     }
 }
 
 // app/build.gradle.kts
-implementation 'com.github.MuntashirAkon:libadb-android:3.1.1'  // Apache-2.0
-implementation 'org.conscrypt:conscrypt-android:2.5.3'          // TLS 1.3 + pairing
-implementation 'org.bouncycastle:bcpkix-jdk18on:1.78.1'         // sertifikat X509
+implementation("com.github.MuntashirAkon:libadb-android:3.1.1") // Apache-2.0
+implementation("org.conscrypt:conscrypt-android:2.5.3")         // TLS 1.3 + pairing
+implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")        // sertifikat X509 (selaras bcprov)
 ```
 
 **Kenapa BouncyCastle, bukan `sun-security-android`:** pilihan terakhir butuh
@@ -98,9 +99,7 @@ dari trik itu, sehingga lebih aman untuk rilis jangka panjang.
 | Connect + temukan port otomatis | `connectTls(context, timeout)` |
 | Jalankan perintah | `openStream("shell:")` → `AdbStream.openInputStream()/openOutputStream()` |
 
-`connectTls` **menemukan host dan port sendiri**, jadi kita tidak perlu
-mengimplementasikan mDNS (`NsdManager`). Bila penemuan gagal (sering dibatasi
-OEM), APK menyediakan input manual `host:port`.
+`connectTls` melakukan penemuan host dan port otomatis; untuk perangkat/OEM yang membatasi mDNS (`NsdManager`), APK melengkapinya dengan `AdbPairingPortDiscovery`, `AdbPortResolver`, serta input manual `host:port`.
 
 ## 5. Perbandingan dengan pendekatan yang DITOLAK
 

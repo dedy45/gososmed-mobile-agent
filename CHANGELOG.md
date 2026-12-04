@@ -9,6 +9,11 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 > berkelanjutan dari `main`, belum diuji luas). Semua build ditandai jelas
 > di GitHub Releases; APK dari CI `main` selalu berstatus **dev**.
 
+## [Unreleased]
+
+- **Audit Kebersihan Repositori Publik & Penyelarasan SOT (`docs/`)**:
+  - Menghentikan pelacakan git (`git rm --cached`) dan menambahkan ke `.gitignore` untuk dokumen kerja lokal (`docs/plans/`, `docs/superpowers/`, `docs/DB-AND-API-MAP.md`, serta `.serena/`) agar tetap lokal dan tidak terpublikasi ke cabang `dev`/`main`.
+  - Menyelaraskan `docs/README.md`, `docs/AGENT-COMMAND-CONTRACT.md`, `docs/SECURITY.md`, `docs/SETUP-3-LANGKAH.md`, `docs/TRANSPORT-ADB-LOKAL.md`, `README.md`, `README.en.md`, `AGENTS.md`, dan `skills/gososmed-mobile-mcp/SKILL.md` dengan kode Kotlin aktual (`PrivilegedShell.BLOCKED_BINARIES`, Protocol v1 & v2, 19 `ReasonCodes`, dan path confinement `LocalWebServer`), serta menghapus referensi jalur lokal/internal backend.
 ## [1.2.22] - 2026-11-27 (STABLE)
 
 ### Fixed — Stabilitas ADB, Pencegahan Kebocoran RAM, dan Anti-ANR (`v1.2.22` Stabil)
@@ -34,10 +39,10 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 ### Verified — Hasil Pengujian Perangkat Fisik & JVM
 - **Verifikasi JVM:** Seluruh unit test JVM (`288` tests di `41` suites, `0` failed, `0` skipped) serta kompilasi `assembleDebug` lolos (mencakup `AdbReconnectPolicyTest`, `DynamicHidingManagerTest`, `DirectBootGuardTest`, `AgentWsClientLifecycleTest`, `AgentCommandTest`, dan `LocalWebServerTest`).
 - **Pengujian Perangkat Fisik (`Xiaomi 2312DRA50G`, Android `15` SDK `35`):**
-  - **Wireless Debugging & Anti-Spam Notifikasi:** Diuji langsung lewat Wireless ADB (`adb logcat`) dan transisi layar (`MainActivity` -> `Settings` -> `Home`) serta pemanggilan command via `https://dev-app.bamsbung.id/agent` (`annotated_screenshot`, `list_devices`, `adb_shell`). Koneksi `AdbLocalShell` loopback `127.0.0.1:5555` pulih satu kali on-demand (`~46ms`) lalu dipakai ulang tanpa probe berulang; `dumpsys notification` menunjukkan `Wireless debugging connected` statis (`posttimeElapsedMs` tetap, `airtimeCount=1`).
+  - **Wireless Debugging & Anti-Spam Notifikasi:** Diuji langsung lewat Wireless ADB (`adb logcat`) dan transisi layar (`MainActivity` -> `Settings` -> `Home`) serta pemanggilan command via dasbor agen dev (`annotated_screenshot`, `list_devices`, `adb_shell`). Koneksi `AdbLocalShell` loopback `127.0.0.1:5555` pulih satu kali on-demand (`~46ms`) lalu dipakai ulang tanpa probe berulang; `dumpsys notification` menunjukkan `Wireless debugging connected` statis (`posttimeElapsedMs` tetap, `airtimeCount=1`).
   - **RAM, Thread, & Anti-ANR:** Layanan berjalan stabil dalam satu proses (`AgentAccessibilityService`, `AgentForegroundService`, `CaptureService`), draw `MainActivity` selesai `~26ms`, `0` crash/ANR baru pada `2026-11-27`, `TOTAL PSS` turun dari `115.541 KB` ke `74.833 KB` pasca-GC (`116.720 KB` setelah command AI), dan jumlah thread tetap `76-77` setelah `20/20` burst HTTPS paralel ke `:8766`.
-  - **Remote Controller & Path Security (`https://192.168.1.125:8766/`):** Streaming WebSocket H.264/audio berjalan lancar; akses path ilegal (`/etc`, `/sdcard/DCIM/../../etc`, `/etc/passwd`, `shared_prefs/agent_prefs.xml`) ditolak `403 Forbidden` / `path_not_allowed`, sedangkan `/sdcard/DCIM` (`200`) dan `/api/ime` (`200`) normal.
-  - **End-to-End BYOD Dev (`https://dev-app.bamsbung.id/byod` & `/agent`):** Status `Online`, `Verified Official Build`, live screenshot WebSocket aktif, `annotated_screenshot` (`1220x2712`, `30` elemen), dan `adb_shell` (`settings get global adb_wifi_enabled` -> `1`) berhasil.
+  - **Remote Controller & Path Security (`https://<device-lan-ip>:8766/`):** Streaming WebSocket H.264/audio berjalan lancar; akses path ilegal (`/etc`, `/sdcard/DCIM/../../etc`, `/etc/passwd`, `shared_prefs/agent_prefs.xml`) ditolak `403 Forbidden` / `path_not_allowed`, sedangkan `/sdcard/DCIM` (`200`) dan `/api/ime` (`200`) normal.
+  - **End-to-End BYOD Dev (dasbor BYOD & agent dev):** Status `Online`, `Verified Official Build`, live screenshot WebSocket aktif, `annotated_screenshot` (`1220x2712`, `30` elemen), dan `adb_shell` (`settings get global adb_wifi_enabled` -> `1`) berhasil.
 
 ### Limits — Catatan Cakupan Pengujian
 - **Belum Dijalankan Live di HP:** Siklus reboot penuh untuk uji `Direct Boot` sebelum layar dibuka dan eksekusi command mutasi UI (`tap`, `pasteText`, `eraseText`) belum dijalankan pada perangkat uji agar kondisi perangkat tetap non-destruktif; perilaku Direct Boot diverifikasi lewat unit test `DirectBootGuardTest`.
@@ -232,7 +237,7 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 ### Verified — Live Device Evidence (Redmi Note 13 Pro 5G)
 - **Perangkat Fisik:** Xiaomi Redmi Note 13 Pro 5G (`2312DRA50G` / `garnet`), Android 15 HyperOS (`OS2.0.205.0.VNRIDXM`).
 - **Stabilitas Transport ADB:** Berhasil mendeteksi port nirkabel loopback aktif (`39987`) dan tersambung otomatis (`uid 2000`).
-- **Eksekusi Nyata via Server Endpoint:** Pengujian `am start -a android.intent.action.VIEW -d https://bamsbung.id` melalui `POST https://dev-api.bamsbung.id/v1/agent/tools/execute` berhasil dieksekusi langsung ke browser HP dengan latensi 180ms.
+- **Eksekusi Nyata via Server Endpoint:** Pengujian `am start -a android.intent.action.VIEW -d https://bamsbung.id` melalui endpoint eksekusi tool server dev berhasil dieksekusi langsung ke browser HP dengan latensi 180ms.
 - **Verifikasi Halaman Diagnostik:** 11 subsistem teruji dan terpantau aktif secara realtime pada antarmuka pengguna HP.
 - **Pengujian Unit JVM:** 276/276 pengujian unit lolos 100%.
 - **Catatan Batasan:** Uji coba perangkat fisik dilakukan pada Xiaomi HyperOS Android 15. Validasi pada ROM lain (FuntouchOS, One UI) dijadwalkan pada siklus rilis berikutnya.
@@ -548,8 +553,8 @@ diperbaiki di rilis ini.
 
 | Jalur | Engine | Codec string | Hasil |
 |---|---|---|---|
-| `https://192.168.1.125:8766` | WebCodecs HEVC | `hev1.1.00000060.L120.B0` | 720x1600, 88 fps saat scroll |
-| `http://192.168.1.125:8765` | MSE fMP4 | turun ke AVC otomatis | `readyState=2`, video 720x1600 berjalan |
+| `https://<device-lan-ip>:8766` | WebCodecs HEVC | `hev1.1.00000060.L120.B0` | 720x1600, 88 fps saat scroll |
+| `http://<device-lan-ip>:8765` | MSE fMP4 | turun ke AVC otomatis | `readyState=2`, video 720x1600 berjalan |
 
 **Diukur di perangkat** (CPU ticks `/proc/<pid>/stat`, 3 run per kondisi):
 HEVC 587–597 vs AVC 617–635 ticks/8s saat scroll (HEVC ~5% lebih ringan);
@@ -613,11 +618,11 @@ Rilis **DEV** `v1.2.3-dev.1` (versionCode 37) mengimplementasikan arsitektur str
    - **Game Keymapping & Physical Keyboard**: Added WASD + Action overlay (`#keymapOverlay`) with toggle button `#btnToggleKeymap`. Added global `keydown` keyboard listener in `index.html` to type directly into phone fields and handle special keys (Backspace, Enter, Tab, Space, Esc, Arrows) via `key:` and `text:` commands. Added `clipboard:` command to `RemoteControlManager.kt` and `#btnClipboardSync` to toolbar.
    - **Auto-HTTPS (WebCodecs 60 FPS on Wi-Fi)**: Created `Tls.kt` generating EC self-signed cert in `AndroidKeyStore`. Opened HTTPS port 8766 in `LocalWebServer.kt`. Added 1-click HTTPS upgrade banner in `index.html` to unlock secure context `VideoDecoder` hardware acceleration over LAN Wi-Fi.
 10. **Fix: Dynamic System IP Resolution & Live Screen Display Pipeline**:
-   - **Zero Hardcoded IPs**: Eliminated static `127.0.0.1` strings across `activity_main.xml`, `MainActivity.kt`, `index.html`, and `AgentCommand.kt`. Replaced with dynamic interface detection prioritizing `wlan0` and physical LAN adapters (`192.168.1.125`). In `index.html`, WebSocket URL now adapts dynamically to `window.location.host` and preserves user endpoint in `localStorage`.
+   - **Zero Hardcoded IPs**: Eliminated static `127.0.0.1` strings across `activity_main.xml`, `MainActivity.kt`, `index.html`, and `AgentCommand.kt`. Replaced with dynamic interface detection prioritizing `wlan0` and physical LAN adapters. In `index.html`, WebSocket URL now adapts dynamically to `window.location.host` and preserves user endpoint in `localStorage`.
    - **Screen Display Restoration**: Removed premature `URL.revokeObjectURL(vid.src)` inside MSE `sourceopen` that detached the MediaSource before buffers could play. Fixed WebCodecs chunk payload to prevent duplicate SPS/PPS headers. Added live JPEG fallback streaming (~3 FPS) in `LocalWebServer.kt` when `CaptureService` is in standby, transitioning seamlessly to 60 FPS H.264 video once granted.
    - **Unblocked Remote Controller Activation**: Removed blocking prerequisite requiring wireless ADB pairing before toggling screen capture. The remote controller switch now activates with AccessibilityService alone, using privileged shell acceleration whenever ADB is connected. Added `reuseAddress = true` on both HTTP and HTTPS server sockets to eliminate `BindException` on restarts.
 11. **Production Parity (DeskIn & iMyFone MirrorTo Pattern) — Pointer, Overlay & Audio**:
-   - **Audit DeskIn & iMyFone Strategy**: Audited `C:\Users\dedy\Documents\MCPAI\rea-py2many\imyfone` (`mouse.js`, `app.js`, `style.css`) and `deskin` (`REA_ANALYSIS_REPORT.md`, `ToDeskService`). Aligned cursor states, overlay pointer-events, coordinate normalization, and audio pipeline with production-grade standards.
+   - **Audit DeskIn & iMyFone Strategy**: Audited iMyFone (`mouse.js`, `app.js`, `style.css`) and DeskIn (`ToDeskService`) reference architectures. Aligned cursor states, overlay pointer-events, coordinate normalization, and audio pipeline with production-grade standards.
    - **Dynamic Cursor & Pointer Feedback**: Added `.mouse-active` (`cursor: crosshair`), `.mouse-active:active` (`cursor: none`), and `.mouse-disabled` (`cursor: not-allowed; pointer-events: none`) in `style.css`. Added `.touch-ripple` visual feedback on click/tap mimicking native mobile touch rings. Wired `#btnToggleMouse` in `control.js` to toggle mouse interaction and cursor appearance dynamically.
    - **Physical Display Coordinate Alignment (Eliminating ~240px Vertical Error)**: Fixed `parseCoords` and `swipe` in `RemoteControlManager.kt` to use `getRealDisplaySize(svc)` (`wm.maximumWindowMetrics.bounds` on API 30+), matching `CaptureService.reconfigure()`. Previously, `svc.resources.displayMetrics` used inset bounds (2466px instead of 2712px), causing touch events to land ~240px too high.
    - **Audio Streaming Operationalization**: Granted runtime `android.permission.RECORD_AUDIO`. Added lazy initialization in `CaptureService.setAudioEnabled()` so enabling audio via toolbar or WebSocket automatically initializes `AudioPlaybackCapture` if not already running. Verified live streaming of 88 PCM audio packets (2049 bytes each, 44.1 kHz 16-bit stereo) in 4 seconds.
@@ -1463,7 +1468,7 @@ Nama transport berubah: `shell_shizuku` → **`shell_adb`**. Kapabilitas
 ## [0.7.0] — 2026-09-11
 
 ### Added
-- **Command `wake`** (blueprint Go-sosmed P0-4): server bisa menyalakan layar
+- **Command `wake`** (blueprint P0-4): server bisa menyalakan layar
   HP yang padam sebelum verify/harvest (wakelock ACQUIRE_CAUSES_WAKEUP).
   Tanpa ini dump UI mengembalikan null root saat layar mati. Keyguard
   PIN/pola tetap tidak bisa dibuka — kondisi itu dilaporkan jujur.

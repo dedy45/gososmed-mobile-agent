@@ -1,380 +1,244 @@
-# Kontrak Command Agent APK ↔ Backend (v0.9.0 — Transport ADB Lokal)
+# Kontrak Wire Protocol Agent APK (Protocol v1 & v2)
 
-> **Untuk siapa dokumen ini:** agent/engineer yang menggarap **backend Go**
-> (`internal/agenthub`, `internal/mobile`, `internal/platform/mobileharvest`),
-> **frontend Svelte** (`/accounts`, `/byod`), dan **skema database**.
-> Dokumen ini adalah **satu sumber kebenaran** untuk ketiga sisi.
+> **Cakupan dokumen:** Kontrak kawat publik antara **GoSosmed Mobile Agent (APK)**
+> dan **WebSocket Server / MCP Hub** pada endpoint keluar `wss://<GOSOSMED_AGENT_HOST>/v1/agent/ws`.
 >
-> **Status:** target v0.9.0. Sebelumnya v0.8.0 memakai transport Shizuku
-> (aplikasi pihak ketiga). Mulai v0.9.0, Shizuku **dihapus total** dan
-> digantikan transport ADB lokal milik sendiri.
-> Repo APK: `gososmed-mobile-agent`. Transport: WebSocket ke
-> `wss://<GOSOSMED_AGENT_HOST>/v1/agent/ws` (host diisi lewat konfigurasi
-> server, tidak di-hardcode di repo publik).
+> **Single Source of Truth (kode aktual):**
+> - Dispatcher & daftar command: [`AgentCommand.kt`](../app/src/main/java/com/gososmed/agent/AgentCommand.kt)
+> - Kontrak Protocol v2 & reason codes: [`ProtocolV2.kt`](../app/src/main/java/com/gososmed/agent/ProtocolV2.kt)
+> - Handshake & koneksi WebSocket: [`AgentWsClient.kt`](../app/src/main/java/com/gososmed/agent/AgentWsClient.kt)
+> - Kapabilitas perangkat: [`AgentAccessibilityService.kt`](../app/src/main/java/com/gososmed/agent/AgentAccessibilityService.kt)
+> - Penjaga keamanan shell: [`PrivilegedShell.kt`](../app/src/main/java/com/gososmed/agent/privileged/PrivilegedShell.kt)
 >
-> **Catatan urutan kerja:** dokumen ini ditulis SEBELUM kode diubah (prinsip
-> dokumentasi-dulu). Bila membaca dokumen ini saat kode masih v0.8.0, ambil
-> versi sebelumnya dari riwayat git, bukan dokumen ini.
+> Dokumen ini hanya mendefinisikan protokol sisi klien APK. Implementasi internal
+> backend, database, dan dashboard web berada di repositori privat terpisah.
 
 ---
 
-## 1. Ringkasan perubahan v0.8.0 → v0.9.0
+## 1. Arsitektur Transport & Dua Tingkat Eksekusi
 
-| Hal | v0.8.0 (Shizuku) | v0.9.0 (ADB lokal) |
+Sejak `v0.9.0`, Shizuku **dihapus total** dan digantikan transport ADB lokal tertanam (`libadb-android` UID 2000). Terdapat dua tingkat kapabilitas di perangkat:
+
+- `transport == "shell_adb"` → perintah **deterministik** (setara `adb shell` UID 2000).
+- `transport == "accessibility"` → perintah **best-effort**, tunduk pada kebijakan Background Activity Launch (BAL) dan pembatasan OEM (MIUI/HyperOS). `am force-stop` penuh tidak tersedia di tingkat ini.
+
+### Pemisahan Thread Eksekusi di APK
+
+`AgentCommand.execute()` membagi eksekusi menjadi:
+1. **Protocol v2 (`protocol_version: 2`)** → diproses oleh `executeV2Internal()` (stateful snapshot + `MutationGuard` + pembatalan asinkron).
+2. **`SERVICE_FREE_COMMANDS` (Protocol v1)** → tidak memerlukan `AgentAccessibilityService` aktif, dijalankan di thread IO agar anti-ANR.
+3. **`ASYNC_BACKGROUND_COMMANDS` (Protocol v1)** → perintah UI/media berdurasi panjang yang dijalankan di coroutine latar belakang.
+4. **Perintah sinkron aksesibilitas** → dieksekusi di `executeWith(svc, ...)` menggunakan layanan aksesibilitas aktif.
+
+---
+
+## 2. Handshake WebSocket & Pesan Tingkat Koneksi
+
+### 2.1 Pesan `register` (APK → Server)
+
+Saat koneksi WebSocket terbuka, `AgentWsClient.register()` mengirimkan pesan registrasi:
+
+```json
+{
+  "type": "register",
+  "id": 1,
+  "device_id": "<android-device-id>",
+  "pairing_code": "<pairing-code>",
+  "protocol_versions": [1, 2],
+  "app_signature": "<sha256-signing-cert-fingerprint>",
+  "is_debug_build": false,
+  "adb_paired": true,
+  "adb_connected": true,
+  "adb_port": 5555,
+  "device_info": {
+    "model": "Xiaomi 2312DRA50G",
+    "android_ver": "15",
+    "sdk_int": 35,
+    "screen": "1220x2712",
+    "density": "3.0x",
+    "agent_version": "1.2.22",
+    "installed_platforms": ["com.instagram.android", "com.ss.android.ugc.trill"]
+  }
+}
+```
+
+### 2.2 Pesan `register_ack` & Heartbeat
+
+| Pesan | Arah | Isi Utama |
 |---|---|---|
-| Cara dapat hak `shell` (uid 2000) | Aplikasi Shizuku pihak ketiga | **ADB client tertanam** di APK, pairing ke `adbd` lokal |
-| Aplikasi tambahan yang harus dipasang user | Shizuku | **Tidak ada** |
-| Command `shizukuRequest` | Ada | **Dihapus** |
-| Command `adbPair` | — | **Baru** (mulai alur pairing) |
-| Nilai `transport` | `shell_shizuku` | `shell_adb` |
-| Kode alasan `shizuku_*` | 4 kode | **Dihapus**, diganti 6 kode `adb_*` |
-| Nama field capabilities | `shizuku_installed`, `shizuku_running`, `shizuku_permission`, `shizuku_uid`, `shizuku_version`, `shizuku_permission_denied_forever` | `adb_paired`, `adb_connected`, `adb_uid`, `adb_error` |
-| `can_shell` | dari Shizuku | **nama sama**, sumbernya `adb_connected` |
-| Daftar putih biner `shell` | 8 biner | **Tidak berubah** |
-| Aksesibilitas | Jalur cadangan | **Tetap jalur cadangan wajib** |
-| Skema database | — | **Tidak berubah** (tanpa migrasi) |
-
-**Yang TIDAK berubah:** 19 dari 21 command (hanya 2 yang berubah), bentuk
-amplop pesan, daftar putih biner, aturan preflight, dan seluruh kode error
-tingkat akun (`auth_expired`, `no_device`, `device_offline`, `needs_agent`,
-`needs_bg_launch_permission`, `platform_error`, `internal`, `not_installed`).
-
-### 1.1 Dua tingkat yang tetap harus dibedakan backend
-
-- `transport == "shell_adb"` → perintah **deterministik** (setara `adb shell`).
-- `transport == "accessibility"` → perintah **best-effort**, tunduk blokade
-  BAL dan kebijakan OEM (MIUI/HyperOS). `force_stop` **mustahil** di tingkat ini.
-
-**Ini bukan detail kosmetik.** Menyamakan keduanya adalah akar insiden
-2026-09-11 (status akun "aktif" padahal tidak ada yang terkoneksi).
+| `register_ack` | Server → APK | `ok`, `error?`, `result{latest_agent_version?, apk_url?}` |
+| Heartbeat | APK → Server | `cmd: "ping"` berkala untuk menjaga koneksi keluar tetap aktif |
+| Telemetry Event | APK → Server | Event `stepTrajectory` saat `executeBatch` berjalan |
 
 ---
 
-## 2. Bentuk pesan
+## 3. Protocol Version 1 (Legacy & Direct Commands)
 
-Request (server → APK):
+### 3.1 Bentuk Amplop Pesan (v1)
+
+Request (Server → APK):
 
 ```json
 { "id": 42, "cmd": "startApp", "package": "com.facebook.katana", "activity": ".LoginActivity" }
 ```
 
-Response (APK → server):
+Response (APK → Server):
 
 ```json
 { "id": 42, "ok": true, "result": { "ok": false, "reason": "bal_blocked: ..." } }
 ```
 
-### Aturan yang sering disalahpahami (sumber bug produksi)
+> **Aturan penting Protocol v1:**
+> - `ok` **level luar** menandakan command dikenali dan diproses dispatcher, **bukan** selalu berarti aksi UI berhasil.
+> - Untuk aksi seperti `startApp`, `killApp`, `tap`, `adbPair`, `shell`, dan `copyText`/`pasteText`/`eraseText`, server wajib membaca `result.ok` serta `result.reason` (`kode: penjelasan`).
+> - Untuk keandalan deterministik penuh tanpa ambiguitas envelope, gunakan **Protocol v2** (§6).
 
-- `ok` **level luar** = "command dikenali dan dieksekusi", **BUKAN** berarti
-  aksinya berhasil.
-- `result.ok` = **hasil nyata** aksi di layar HP.
-- Backend **WAJIB** membaca `result.ok`. Membaca `ok` luar saja adalah akar
-  insiden 2026-09-11.
-- Setiap kegagalan membawa `result.reason` dengan format `kode: penjelasan`.
-  Kode dipakai logika; penjelasan dipakai UI.
+### 3.2 Daftar Command `SERVICE_FREE_COMMANDS` (Bebas AccessibilityService)
 
-### 2.1 Pesan tingkat WebSocket (bukan command)
-
-| Pesan | Arah | Isi |
+| `cmd` | Argumen | `result` Utama |
 |---|---|---|
-| `register` | APK → server | `device_id`, `pairing_code`, `device_info{model, android_ver, sdk_int, screen, density, agent_version, installed_platforms[]}` |
-| `register_ack` | server → APK | `ok`, `error?`, `result{latest_agent_version, apk_url}` |
-| heartbeat | APK → server | `cmd:"ping"` tiap 15 detik |
-| fanout event | server → APK | tidak ada; event job lewat SSE ke browser |
+| `ping` | — | `{ "pong": true }` |
+| `health` | — | Snapshot kesehatan seluruh subsistem (`a11y`, `adb`, `ws`) |
+| `capabilities` | — | Lihat §5 |
+| `hasPackage` | `package` | `{ "installed": true \| false }` |
+| `listPackages` | — | `{ "packages": ["com.pkg..."] }` |
+| `adbPair` | `host?`, `port?`, `code?` | `{ "ok", "paired", "adb_connected", "adb_port", "reason?" }` |
+| `shell` | `command`, `timeoutMs?` | `{ "ok", "exit_code", "stdout", "stderr", "transport", "reason?" }` |
+| `stageMedia` | `url`, `filename?`, `sha256?`, `bytes?` | `{ "ok", "result": { "path", "uri", "bytes", "sha256" } }` |
+| `cleanupMedia` | — | Menghapus file staging berawalan `gosmed_*`, `reel_*`, `staged_*` |
+| `scanMedia` / `addMedia` | `path`, `timeout_ms?` | `{ "ok", "path", "uri" }` |
+| `setClipboard` | `text` | `{ "ok": true, "length": N }` |
+| `startLocalServer` | — | `{ "url": "http://<ip>:8765" }` |
+| `stopLocalServer` | — | `{ "ok": true }` |
+| `globalDim` | `enabled?`, `brightness?` | `{ "dimmed", "brightness", "applied_via_shell" }` |
+| `setDisplayPower` | `on` | `{ "display_power", "status", "shell_available", "shell_connected", "shell_paired", "shell_uid", "shell_error" }` |
+| `restartSystemUi` | — | `{ "restarted": true \| false }` |
+| `displaySize` | `reset?` \| `width`, `height` \| kosong | Mengubah/mereset atau membaca `{ "current", "physical", "is_overridden" }` |
+| `displayDensity` | `reset?` \| `density`/`dpi` \| kosong | Mengubah/mereset atau membaca `{ "current", "physical", "is_overridden" }` |
 
----
+### 3.3 Daftar Command Berbasis Aksesibilitas (Protocol v1)
 
-## 3. Daftar command — LENGKAP (21 entri)
-
-Legenda kolom **T**: `A` = accessibility cukup, `S` = butuh shell (ADB),
-`A→S` = otomatis pakai `S` bila tersedia, selain itu `A`.
-
-| # | `cmd` | Argumen | `result` | T |
-|---|---|---|---|---|
-| 1 | `ping` | — | `{pong}` | A |
-| 2 | `capabilities` | — | lihat §5 | A |
-| 3 | `dump` **[DEPRECATED for new app cards; retained for backward compatibility]** | — | `{xml, package}` | A |
-| 4 | `dumpWindows` **[DEPRECATED for new app cards; retained for backward compatibility]** | — | `{windows[], activePackage}` | A |
-| 5 | `package` | — | `{package}` | A |
-| 6 | `startApp` | `package`, `activity?` | `{ok, package, foreground, transport, reason?}` | A→S |
-| 7 | `killApp` | `package` | `{ok, mode, force_stop, transport}` | A→S |
-| 8 | `tap` **[DEPRECATED for new app cards; retained for backward compatibility]** | `x`, `y` | `{ok}` | A→S |
-| 9 | `tapByText` **[DEPRECATED for new app cards; retained for backward compatibility]** | `text` | `{ok}` | A |
-| 10 | `tapFirstClickable` **[DEPRECATED for new app cards; retained for backward compatibility]** | — | `{ok, bounds?}` | A |
-| 11 | `setText` **[DEPRECATED for new app cards; retained for backward compatibility]** | `text` | `{ok}` | A |
-| 12 | `back` | — | `{ok}` | A |
-| 13 | `home` | — | `{ok}` | A |
-| 14 | `recents` | — | `{ok}` | A |
-| 15 | `notify` | — | `{ok}` | A |
-| 16 | `wake` | — | `{ok}` | A→S |
-| 17 | `hasPackage` | `package` | `{installed}` | A |
-| 18 | `listPackages` | — | `{packages[]}` | A |
-| 19 | `screenshot` **[DEPRECATED for new app cards; retained for backward compatibility]** | `scale?`, `format?`, `quality?` | `{format, data}` | A |
-| 20 | `shell` | `command`, `timeoutMs?` | `{ok, exit_code, stdout, stderr, transport, reason?}` | S |
-| 21 | **`adbPair`** (baru) | `host`, `port`, `code` | `{ok, paired, adb_connected, reason?}` | — |
-| 22 | **`swipe`** (baru) | `x1`, `y1`, `x2`, `y2`, `duration?` | `{ok}` | A→S |
-| ~~—~~ | ~~`shizukuRequest`~~ | — | **DIHAPUS** | — |
-
-### 3.1 `shell` — batas keamanan (TIDAK berubah)
-
-Hanya biner berikut yang diizinkan APK:
-
-```
-am  input  monkey  pm  dumpsys  wm  settings  cmd
-```
-
-Perintah lain ditolak dengan `reason = "blocked: perintah 'X' tidak ada di daftar izin agent"`.
-Ini sengaja: agent berjalan di HP pribadi pemilik akun, server **tidak boleh**
-menjalankan shell sembarangan. Butuh biner baru = ubah APK, bukan bypass.
-
-`timeoutMs` default 15000, dibatasi 1000–60000.
-
-**PERBEDAAN v0.8.0 → v0.9.0 pada `shell` (WAJIB diketahui backend):**
-
-| Hal | v0.8.0 (Shizuku) | v0.9.0 (ADB lokal) |
-|---|---|---|
-| `stdout` + `stderr` | terpisah | **DIGABUNG** ke `stdout` (`stderr` selalu `""`) |
-| Sumber exit code | `Process.waitFor()` | penanda `__GOSOSMED_EXIT__$?` yang ditambahkan APK |
-| Bila exit code tak terbaca | — | `exit_code = -1` dan `ok = false` (tidak ditebak) |
-| `transport` | `shell_shizuku` | `shell_adb` |
-
-Alasannya teknis: layanan `shell:` pada protokol ADB hanya menyediakan **satu**
-aliran dan tidak mengembalikan exit code (shell v2 belum dipakai library).
-Konsumen yang ada (`startAppShell`) sudah memeriksa `stdout`+`stderr`
-**digabung**, jadi perilakunya tidak berubah. Backend baru **tidak boleh**
-mengandalkan `stderr` berisi apa pun untuk transport ADB — periksa `stdout`
-dan `exit_code`.
-
-### 3.2 `adbPair` — command baru, alur pairing
-
-Dipanggil server saat user memulai pairing dari UI (atau dari dalam APK sendiri).
-`host` biasanya `127.0.0.1` (perangkat mem-pair dirinya sendiri).
-`port` dan `code` berasal dari layar Opsi Pengembang > Debug nirkabel > Pairing baru.
-
-`code` berlaku **< 10 menit**.
-
-**DUA BENTUK PEMANGGILAN:**
-- Dengan `host`+`port`+`code` → jalankan pairing.
-- Tanpa argumen → hanya laporkan status (`paired`, `adb_connected`).
-
-**SEMANTIK PENTING — `result.ok` berarti PAIRING, bukan sesi tersambung:**
-
-Setelah pairing berhasil, penyambungan sesi dijalankan **di belakang** (asinkron),
-sehingga `result.ok = true` dapat datang bersama `adb_connected = false`.
-
-Alasannya batas waktu: command agent dibatasi **30 detik** di server
-(`agenthub.DefaultTimeout`). Pairing saja memakai sampai ~15 dtk + kelonggaran;
-menambahkan discovery mDNS (5 dtk) + socket (6 dtk) secara sinkron akan
-melewati 30 dtk — server melaporkan GAGAL padahal pairing sudah berhasil dan
-tersimpan. Itu kegagalan palsu yang menyesatkan pemilik HP.
-
-Konsekuensi untuk backend/frontend:
-- Perlakukan `result.ok = true` sebagai **"pairing berhasil, kunci tersimpan"**.
-- Jangan menyimpulkan sesi hidup dari `result.ok`. Baca **`adb_connected`**,
-  dan bila masih `false` biarkan UI menampilkan "menyambung…" lalu perbarui
-  pada polling `capabilities`/status berikutnya (TTL cache 60 dtk).
-- **Kegagalan `result.ok = false` bersifat terminal untuk percobaan itu** —
-  `reason` menjelaskan sebabnya (`adb_pair_failed` kode salah/kedaluwarsa,
-  `adb_auth_failed` kunci ditolak, dst).
-
-### 3.3 Kebijakan Deprecasi Command Legacy (v1)
-
-Command legacy berikut ditandai sebagai **[DEPRECATED for new app cards; retained for backward compatibility]**:
-- `dump` & `dumpWindows`: digantikan oleh `observe` (Protocol v2) yang mengumpulkan multi-window hierarchy, orientasi, display metrics, screen fingerprint, dan tree hash secara terkoordinasi.
-- `tap`, `tapByText`, `tapFirstClickable`, `setText`: digantikan oleh kombinasi `resolve` + `actNode` / `actAndVerify` (Protocol v2) yang deterministik, memiliki scoring kandidat, proteksi ambiguitas (zero ambiguous taps), resolusi clickable ancestor, dan verifikasi transisi settle.
-- `screenshot`: digantikan oleh synchronized frame capture di dalam `observe` dan streaming preview terkuantisasi via `startDebugFrames` / `stopDebugFrames`.
-
-**Kompatibilitas:** Seluruh command legacy tetap berfungsi penuh pada APK untuk memastikan alur kartu aplikasi lama tidak rusak. Namun, seluruh kartu aplikasi produksi baru WAJIB menggunakan command Protocol Version 2 (§10).
-
----
-
-## 4. Daftar kode `reason` — LENGKAP (WAJIB ditangani backend)
-
-### 4.1 Kode baru (ADB lokal) — menggantikan seluruh `shizuku_*`
-
-| Kode | Arti | Tindakan backend | Copy frontend disarankan |
+| `cmd` | Argumen | `result` Utama | Status / Catatan |
 |---|---|---|---|
-| `adb_not_paired` | Belum pernah pairing / kunci belum diotorisasi | alihkan ke alur pairing, jangan retry job | "Hubungkan otomasi lanjutan (opsional)" |
-| `adb_pair_failed` | Kode pairing salah atau kedaluwarsa | minta kode baru | "Kode pairing salah/kedaluwarsa — buat kode baru" |
-| `adb_auth_failed` | Kunci RSA ditolak `adbd` | putuskan lalu pairing ulang | "Kunci ditolak, silakan pairing ulang" |
-| `adb_disconnected` | Sesi ada tapi terputus | `failed`, minta nyalakan ulang | "Koneksi otomasi terputus — nyalakan Debug nirkabel" |
-| `adb_port_unknown` | Port tidak ditemukan otomatis | minta input manual | "Masukkan IP:port dari layar Debug nirkabel" |
-| `adb_disabled` | Debug nirkabel mati | `failed` | "Debug nirkabel sedang mati di HP" |
+| `package` | — | `{ "package": "..." }` | Membaca package foreground aktif |
+| `startApp` | `package`, `activity?` | `{ "ok", "package", "foreground", "transport", "reason?" }` | Verifikasi foreground aktif; `shell_adb` atau `accessibility` |
+| `killApp` | `package` | `{ "ok", "mode", "force_stop", "transport" }` | `force_stop: true` hanya bila `shell_adb` tersedia |
+| `wake` | — | `{ "ok": true \| false }` | Best-effort menyalakan layar |
+| `annotatedScreenshot` | `scale?`, `quality?`, `roi?` | `{ "image_base64", "elements[]", "width", "height", "scale", "quality", "roi?" }` | **Rekomendasi utama** observasi AI (Set-of-Marks 1:1) |
+| `waitForNode` | `text?`, `content_desc?`, `resource_id?`, `timeout_ms?` | `{ "found", "elapsed_ms", "bounds?", "center?" }` | Polling in-memory cepat tanpa dump XML |
+| `clickAndWait` | `click_*`, `wait_*`, `timeout_ms?` | `{ "clicked", "settled", "elapsed_ms", "bounds?", "center?" }` | Compound action 1 round-trip |
+| `nodeInspector` | `text?`, `content_desc?`, `resource_id?` | Atribut detail 1 node (`class`, `text`, `bounds`, `center`, flag) | Pengganti hemat token untuk `dump` |
+| `checkSecurityChallenge` | — | `{ "detected", "challenge_type", "human_intervention_required" }` | Guard fail-closed CAPTCHA / Puzzle / 2FA / Checkpoint |
+| `replaceText` | `text`, `submit?` | `{ "replaced", "submitted", "keyboard_dismissed" }` | Mengisi field fokus lalu submit (`ENTER`) atau tutup keyboard |
+| `back` / `home` / `recents` / `notify` | — | `{ "ok": true \| false }` | `GLOBAL_ACTION_*` Android |
+| `volume_up` / `volume_down` / `power` / `rotate` | — | `{ "ok": true \| false }` | Kontrol tombol/orientasi via `RemoteControlManager` |
+| `swipe` | `x1`/`fromX`, `y1`/`fromY`, `x2`/`toX`, `y2`/`toY`, `duration?` | `{ "ok": true \| false }` | `A→S` (ADB `input swipe` atau `dispatchGesture`) |
+| `copyText` | `target.node_id?` | `{ "ok", "text" }` | Menyalin teks node ke clipboard |
+| `pasteText` | `target.node_id?` | `{ "ok", "action_performed" }` | `ACTION_PASTE` dengan fallback ADB keyevent `279` |
+| `eraseText` | `characters?` | `{ "ok", "erased_count" }` | Menghapus N karakter ke belakang |
+| `waitForSettle` | `timeout_ms?`, `settle_ms?` | Hasil stabilitas layar (`settled`, `duration_ms`, `tree_hash`) | Sinkronisasi animasi lokal |
+| `executeBatch` | `steps[]`, `timeout_total_ms?` | `BatchResult` (`status`, langkah, `reason_code?`) | Eksekusi batch berantai di perangkat |
+| `dump` *(Legacy)* | — | `{ "xml", "package" }` | **Deprecated** untuk alur AI baru; pertahankan hanya untuk kompatibilitas mundur |
+| `dumpWindows` *(Legacy)* | — | `{ "windows[]", "activePackage" }` | **Deprecated**; gunakan `observe` (v2) |
+| `screenshot` *(Legacy)* | `scale?`, `format?`, `quality?` | `{ "format", "data" }` | **Deprecated**; gunakan `annotatedScreenshot` atau `observe` |
+| `tap` / `tapByText` / `tapFirstClickable` / `setText` *(Legacy)* | Koordinat / `text` | `{ "ok": true \| false, "bounds?" }` | **Deprecated** untuk kartu baru; gunakan `resolve` + `actNode`/`actAndVerify` (v2) |
 
-### 4.2 Kode lama yang DIHAPUS
-`shizuku_unavailable`, `shizuku_denied`, `shizuku_api_unavailable`, `shizuku_exec_error`.
-Backend/frontend harus berhenti menanganinya.
+### 3.4 Batas Keamanan `shell` (`PrivilegedShell`)
 
-### 4.3 Kode yang TIDAK berubah
+Eksekusi `shell` berjalan sebagai UID 2000 (`shell`, bukan root) dan divalidasi oleh `PrivilegedShell.validateCommand()` menggunakan **model denylist + deteksi pola berbahaya**:
 
-| Kode | Arti | Tindakan backend |
-|---|---|---|
-| `not_installed` | App target tidak terpasang | `failed_permanent`, jangan retry |
-| `bal_blocked` | Launch diblokir sistem; izin overlay belum aktif | `failed`, minta perbaikan izin |
-| `launch_not_foreground` | Launch terkirim tapi app tidak muncul dalam 10 s | retry maks 1×, lalu `failed` |
-| `launch_rejected` | Sistem menolak permintaan launch | `failed` |
-| `blocked` | Biner di luar daftar putih | **bug backend**, jangan tampilkan ke user |
+1. **`BLOCKED_BINARIES`**: memblokir biner destruktif sebelum dijalankan, antara lain:
+   - Daya/reboot: `reboot`, `poweroff`, `halt`
+   - Disk/partisi/format: `dd`, `fdisk`, `gdisk`, `sgdisk`, `parted`, `mkfs*`, `mke2fs`, `newfs_msdos`, `mkswap`, `wipe`, `secdiscard`, `tune2fs`, `resize2fs`
+   - Firmware/verity: `fastboot`, `remount`, `disable-verity`, `enable-verity`, `set-verity-state`, `update_engine`, `update_engine_client`
+   - Kernel module: `insmod`, `rmmod`, `modprobe`
+   - Root/eskalasi hak: `su`, `magisk`, `daemonsu`, `run-as`
+2. **`BLOCKED_PATTERNS`**: memblokir pola `sys.powerctl` dan `rm -r` terhadap path akar/sistem (`/`, `/data`, `/system`, `/vendor`, `/product`, `/sdcard`).
+3. Perintah yang diblokir ditolak dengan `reason = "blocked: ..."` dan `exit_code = -1`.
+4. `timeoutMs` default `15000`, dibatasi `1000..60000`.
+5. `stdout` dan `stderr` pada stream `shell:` ADB digabung ke `stdout` (`stderr` kosong `""`); `exit_code` diekstrak dari penanda internal.
 
-> **PENTING — perbaikan diagnostik (bug B2):** saat ini backend menampilkan
-> **kegagalan percobaan terakhir** dan membuang alasan asli. Contoh nyata dari
-> produksi: error TikTok tertulis `shell ditolak ... shizuku_unavailable`,
-> padahal akar aslinya adalah launch aksesibilitas yang tidak muncul di
-> foreground. Backend **WAJIB** menyimpan alasan dari **setiap** percobaan
-> (mis. `attempts[]`), bukan hanya yang terakhir.
+### 3.5 Semantik `adbPair`
+
+- Dengan `host` + `port` + `code` → menjalankan pairing TLS + SPAKE2 (default `host = "127.0.0.1"`).
+- Tanpa argumen → melaporkan status pairing & koneksi saat ini (`paired`, `adb_connected`, `adb_port`).
+- **`result.ok = true` berarti pairing berhasil dan kunci tersimpan**, bukan jaminan sesi `adb_connected` sudah aktif seketika (koneksi sesi berjalan asinkron di belakang). Klien harus membaca `adb_connected` secara terpisah.
 
 ---
 
-## 5. `capabilities` — sumber kebenaran untuk preflight
+## 4. Daftar Kode `reason` Protocol v1
+
+### 4.1 Kode ADB Lokal
+
+| Kode | Arti |
+|---|---|
+| `adb_not_paired` | Belum pernah pairing / kunci RSA belum diotorisasi |
+| `adb_pair_failed` | Kode pairing salah, kedaluwarsa, atau pairing ditolak |
+| `adb_auth_failed` | Kunci RSA ditolak oleh `adbd` lokal |
+| `adb_disconnected` | Sesi pernah ada tetapi kini terputus |
+| `adb_port_unknown` | Port Wireless Debugging belum ditemukan otomatis |
+| `adb_disabled` | Debug nirkabel sedang mati di perangkat |
+
+### 4.2 Kode Eksekusi Lainnya
+
+| Kode | Arti |
+|---|---|
+| `a11y_dead` | Service terdaftar aktif di OS tetapi prosesnya mati (perlu toggle Off/On) |
+| `a11y_disabled` | Layanan Aksesibilitas belum diaktifkan di Setelan Android |
+| `not_installed` | Paket aplikasi target tidak terpasang |
+| `bal_blocked` | Launch dari latar belakang diblokir OS (izin overlay/ADB belum siap) |
+| `launch_not_foreground` | Intent launch terkirim namun aplikasi tidak menjadi foreground dalam batas tunggu |
+| `launch_rejected` | Sistem menolak permintaan launch |
+| `blocked` | Perintah shell ditolak oleh `PrivilegedShell` (`BLOCKED_BINARIES` / `BLOCKED_PATTERNS`) |
+
+---
+
+## 5. `capabilities` — Snapshot Kesiapan Perangkat
+
+Hasil command `capabilities` (dan `capabilitiesSnapshot` ketika Aksesibilitas belum aktif):
 
 ```json
 {
-  "agent_version": "0.9.0",
-  "api_level": 34,
+  "protocol_versions": [1, 2],
+  "agent_version": "1.2.22",
+  "api_level": 35,
   "manufacturer": "Xiaomi",
-  "model": "...",
+  "model": "2312DRA50G",
+  "a11y_enabled": true,
   "a11y_ready": true,
-
+  "a11y_blocked": false,
+  "can_draw_overlay": true,
+  "overlay_attached": true,
   "transport_tier": "shell_adb",
   "last_launch_transport": "shell_adb",
-
   "adb_paired": true,
   "adb_connected": true,
+  "adb_port": 5555,
   "adb_uid": 2000,
   "adb_error": "",
-
   "can_shell": true,
   "can_launch_app": true,
   "can_force_stop": true,
   "can_inject_input": true,
   "can_screenshot": true,
-  "can_draw_overlay": false,
-  "overlay_attached": false,
   "battery_unrestricted": true,
   "screen_interactive": true
 }
 ```
 
-**Pemetaan nama field lama → baru** (untuk backend yang sudah ada):
-
-| Lama | Baru |
-|---|---|
-| `shizuku_running` | `adb_connected` |
-| `shizuku_permission` | `adb_paired` (perkiraan terdekat) |
-| `shizuku_uid` | `adb_uid` |
-| `shizuku_installed` | *(dihapus)* |
-| `shizuku_version` | *(dihapus)* |
-| `shizuku_permission_denied_forever` | *(dihapus)* |
-| `can_shell` | **sama** |
-
-`adb_uid`: `2000` = hak adb/shell (normal), `0` = root, `-1` = belum terhubung.
-
-### 5.1 Aturan preflight yang WAJIB diterapkan backend (fail-closed)
-
-Sebelum mengantrikan job harvest/verify:
-
-1. `a11y_ready == false` → tolak, kode `needs_agent`.
-2. `can_launch_app == false` → tolak, kode `needs_bg_launch_permission`.
-   (artinya: tidak ada shell **dan** izin overlay mati — job pasti gagal.)
-3. `can_force_stop == false` **dan** langkah platform memakai `ForceStopFirst`
-   → **jangan** kirim `killApp` lalu menganggap layar bersih. Pakai `home` +
-   relaunch, atau tandai hasil sebagai tingkat rendah.
-4. `screen_interactive == false` → kirim `wake` lebih dulu.
-5. `can_screenshot == false` → jangan minta bukti screenshot (API < 30).
-6. Tidak ada device online → tolak, kode `no_device`.
-
-**TTL cache capabilities: maks 60 detik.** Sesi ADB bisa mati kapan pun
-(perlu pairing ulang setelah reboot), jadi jangan cache lebih lama.
+- `adb_uid`: `2000` = hak `shell` (normal), `0` = root, `-1` = belum terhubung.
+- `a11y_enabled` vs `a11y_ready`: `a11y_enabled` menandakan layanan aktif di konfigurasi OS; `a11y_ready` menandakan instance service terikat dan siap membaca window saat ini.
+- Disarankan TTL cache singkat (maks 60 detik) di sisi pemanggil karena sesi Wireless ADB mati saat perangkat reboot.
 
 ---
 
-## 6. Yang perlu DIPERBAIKI di backend Go
+## 6. Protocol Version 2 — Deterministic Android Portal
 
-1. **`internal/platform/mobileharvest/harvest.go`** — kelima platform memakai
-   `ForceStopFirst: true`. Hanya sah bila `can_force_stop == true`. Bila false,
-   jangan asumsikan layar direset.
-2. **Hapus polling foreground ganda.** APK v0.7.1+ sudah menunggu foreground di
-   HP (10 s, poll 250 ms) dan hanya membalas `result.ok=true` bila terbukti.
-   `EnsureForeground` + `foregroundGrace` di server jadi dobel kerja.
-3. **Preflight `capabilities`** (§5) sebelum enqueue.
-4. **`internal/agenthub/agentclient.go`** — `Shell` meneruskan `dumpsys`/`wm`/
-   `settings`/`cmd` ke `cmd:"shell"`. Sudah ada; pertahankan.
-5. **Simpan `transport`** dari hasil `startApp`/`killApp` ke event job.
-6. **`resultReason`** harus dipetakan ke `last_error_code`, bukan digabung jadi
-   `platform_error` generik.
-7. **BARU — `mobile.ShellCapable`** (sudah ditambahkan 2026-09-13): membaca
-   `can_shell`. Nama tidak berubah, jadi tidak perlu diedit lagi.
-8. **BARU — buang sisa penanganan `shizukuRequest`** dan rujukan
-   `shizuku_unavailable` di `internal/accounthttp/preflight.go` serta
-   `internal/store/social_account_errors.go`.
+Protocol Version 2 mengatasi non-determinisme v1 dengan request/response envelope tunggal, `snapshot_id`, `tree_hash`, `MutationGuard`, dan `ScreenTransitionVerifier`.
 
----
+### 6.1 Request & Response Envelope Schema (v2)
 
-## 7. Yang perlu DIPERBAIKI di frontend `/accounts` dan `/byod`
-
-1. Tampilkan **tingkat transport** per device: `shell_adb` = "Mode stabil",
-   `accessibility` = "Mode terbatas" + alasan.
-2. Remediasi spesifik per kode `reason` (§4) — bukan "platform_error" generik.
-3. Alur pairing **opsional**, bukan wajib:
-   - `adb_paired == false` → tawarkan "Otomasi lanjutan (opsional)".
-   - `adb_connected == false` → jelaskan Debug nirkabel harus dinyalakan dan
-     **diulang setelah HP reboot**.
-   - `adb_error != ""` → tampilkan kode spesifik, bukan pesan umum.
-4. Jangan pernah menampilkan "Siap Otomasi" tanpa `verified_at` **dan**
-   `a11y_ready` **dan** `can_launch_app`.
-5. Hapus seluruh teks yang menyebut "Shizuku" dari i18n
-   (`packages/shared/messages/{id,en}.json`) dan dari `errorHint()`.
-
----
-
-## 8. Pemetaan database (agar tidak ada yang drift)
-
-**Tidak ada migrasi.** Transport tidak menyentuh skema. Yang wajib dijaga:
-
-| Data | Tabel | Dipakai oleh |
-|---|---|---|
-| Akun sosial | `social_accounts` | `/accounts`, `preflight`, `harvest` |
-| Perangkat | `mobile_devices` | `/byod`, `preflight`, `Capabilities` |
-| Job | `jobs` (`ref_id` = account id untuk kind akun) | worker, `/jobs` |
-| Event job | `job_events` | panel log, SSE |
-
-**Relasi device–akun punya DUA arah** (warisan + migrasi 00047):
-```
-social_accounts.device_id        → mobile_devices.id      (arah baru)
-mobile_devices.social_account_id → social_accounts.id     (arah warisan)
-```
-Ketidakcocokan dua arah ini sudah pernah menyebabkan loop job
-(`requeued_needs_agent` berulang). **Transport tidak boleh menyentuh relasi ini.**
-
-Invarian yang harus dijaga: **satu platform = satu akun `active` per tenant.**
-Ini pernah bocor di produksi (dua akun Instagram `active` bersamaan).
-
----
-
-## 9. Matriks uji yang harus lulus sebelum disebut stabil
-
-| No | Skenario | Harapan |
-|---|---|---|
-| 1 | ADB tersambung, layar padam, harvest 5 platform | `transport=shell_adb`, `force_stop=true`, handle terbaca |
-| 2 | ADB belum di-pair (HP baru reboot) | `reason=adb_not_paired`, UI menawarkan pairing, **bukan** `platform_error` |
-| 3 | Kode pairing salah | `reason=adb_pair_failed`, minta kode baru |
-| 4 | Debug nirkabel dimatikan saat sesi aktif | `reason=adb_disconnected`, job `failed` jujur |
-| 5 | Tanpa ADB, izin overlay aktif | launch jalan lewat accessibility, `transport=accessibility`, `can_force_stop=false` |
-| 6 | Tanpa ADB, izin overlay mati | preflight menolak `needs_bg_launch_permission` (job tidak dibuat) |
-| 7 | App target tidak terpasang | `reason=not_installed`, job `failed_permanent` |
-| 8 | `shell` dengan biner di luar daftar putih | `reason=blocked`, tidak dieksekusi |
-| 9 | Dua akun platform sama dibuat | yang kedua ditolak (invarian §8) |
-| 10 | `grep -ri shizuku` pada APK | 0 hasil |
-
----
-
-## 10. Protocol Version 2 — Deterministic Android Portal
-
-Protokol Version 2 dirancang untuk mengatasi kelemahan dan non-determinisme pada protokol v1 (seperti envelope yang kontradiktif, tap berbasis teks tanpa scoring, tidak adanya sinkronisasi antara hierarchy dan screenshot, serta tidak adanya proteksi ambiguitas).
-
-### 10.1 Request Envelope Schema (v2)
-
-Setiap request dari server ke APK pada Protocol v2 memiliki format:
+Request (Server → APK):
 
 ```json
 {
@@ -386,17 +250,7 @@ Setiap request dari server ke APK pada Protocol v2 memiliki format:
 }
 ```
 
-| Field | Tipe | Keterangan |
-|---|---|---|
-| `protocol_version` | integer | Bernilai `2` untuk protokol v2. Jika tidak ada atau bernilai `1`, ditangani sebagai legacy v1. |
-| `request_id` | string | ID unik per request (UUID/ULID). Wajib di-echo kembali pada response. |
-| `cmd` | string | Nama command canonical v2. |
-| `deadline_ms` | long | Batas waktu eksekusi dalam milidetik (default 10000ms). APK memeriksa deadline sebelum langkah mahal. |
-| `args` | object | Parameter spesifik command. |
-
-### 10.2 Response Envelope Schema (v2)
-
-Setiap response dari APK ke server pada Protocol v2 memiliki format:
+Response sukses (`ok: true`):
 
 ```json
 {
@@ -413,7 +267,7 @@ Setiap response dari APK ke server pada Protocol v2 memiliki format:
 }
 ```
 
-Bila terjadi kegagalan (`ok: false`):
+Response gagal (`ok: false`):
 
 ```json
 {
@@ -431,259 +285,70 @@ Bila terjadi kegagalan (`ok: false`):
 }
 ```
 
-### 10.3 Aturan Integritas Envelope (Invariant)
+**Invarian Envelope (`ProtocolV2.Response`):**
+1. Top-level `ok` adalah kebenaran final (*ground truth*).
+2. `reason_code` wajib ada saat `ok == false`, dan wajib `null`/tidak disertakan saat `ok == true`.
+3. Jika `result` memiliki field `ok`, nilainya tidak boleh bertentangan dengan top-level `ok`.
+4. `request_id` wajib tidak kosong pada Protocol v2 (penolakan: `action_rejected`).
+5. Versi di luar `1..2` ditolak seketika dengan `reason_code: "protocol_mismatch"`.
 
-1. **Top-level `ok` adalah kebenaran final (ground truth):** Tidak ada lagi pola v1 di mana outer `ok: true` namun aksi internal gagal.
-2. **`reason_code` WAJIB saat `ok == false`:** Jika perintah gagal, `reason_code` kanonikal harus disertakan; sebaliknya saat `ok == true`, `reason_code` wajib bernilai null / tidak disertakan.
-3. **Nested `result.ok` dilarang bertentangan:** Jika objek `result` memiliki field `ok`, nilainya tidak boleh berbeda dari top-level `ok`. Pelanggaran memicu `IllegalArgumentException` pada parser APK.
-4. **Request tanpa versi:** Request tanpa `protocol_version` diproses oleh adapter v1 demi kompatibilitas mundur.
-5. **Versi tidak didukung:** Versi selain 1 dan 2 ditolak seketika dengan `reason_code: "protocol_mismatch"`.
-
-### 10.4 Command Baru Protocol Version 2
+### 6.2 Daftar Command Protocol Version 2 (`ProtocolV2.Commands` + `setDisplayPower`)
 
 | Command | Argumen Utama | Hasil Utama (`result`) | Deskripsi |
 |---|---|---|---|
-| `observe` | `include_nodes`, `include_image`, `max_depth` | `snapshot_id`, `display`, `foreground`, `tree_hash`, `screen_fingerprint`, `quality`, `nodes[]`, `image` | Mengumpulkan multi-window hierarchy, orientasi, display metrics, hash integritas, dan screenshot tersinkronisasi. |
-| `resolve` | `snapshot_id`, `selector`, `ambiguity_threshold` | `candidates[]`, `selected_node_id`, `ambiguity_state`, `clickable_ancestor_id` | Menilai kandidat node dengan 8 tier selektor dan berhenti aman bila ambigu (zero ambiguous taps). |
-| `actNode` | `snapshot_id`, `node_id`, `action`, `postcondition_settle_ms` | `action`, `action_type`, `performed`, `settled` | Menjalankan aksi native (`ACTION_CLICK`, `ACTION_SET_TEXT`, dll.) atau fallback gesture terukur pada node yang sudah teresolusi. |
-| `actAndVerify` | `snapshot_id`, `node_id`, `action`, `expected_screen`, `settle_timeout_ms` | `action_performed`, `verified`, `before_snapshot_id`, `after_snapshot_id`, `screen_fingerprint` | Menjalankan aksi dan memverifikasi transisi layar telah settle sebelum menyatakan sukses. |
-| `waitForNode` | `selector`, `timeout_ms`, `interval_ms` | `found`, `node_id`, `snapshot_id`, `elapsed_ms` | Polling hierarki sampai node dengan kriteria selektor muncul di layar atau batas waktu habis. |
-| `waitForScreen` | `target_package`, `fingerprint`, `timeout_ms` | `matched`, `current_package`, `screen_fingerprint`, `elapsed_ms` | Polling transisi sampai layar dan paket aplikasi target stabil sesuai fingerprint. |
-| `cancelAction` | `target_request_id` | `cancelled` (boolean) | Membatalkan aksi asinkron in-flight (`waitForNode`, `waitForScreen`, `actNode`). Bila target aktif ditemukan di memori, mengembalikan `{"cancelled": true}` dan target abort seketika dengan `reason_code: "cancelled"`. Bila target tidak ditemukan/selesai, mengembalikan `{"cancelled": false}`. |
-| `startDebugFrames` | `fps`, `format`, `quality`, `scale`, `session_id` | `status: "started"`, `queue_stats` | Memulai streaming frame debug downsampled (antrean terbatas kapasitas minimum 1, in-memory ByteArray, drop-oldest, eviksi ACK kadaluwarsa, zero disk write). |
-| `stopDebugFrames` | (opsional) | `status: "stopped"`, `queue_stats` | Menghentikan sesi streaming frame debug dan membersihkan antrean. |
+| `observe` | `include_nodes`, `include_image`, `max_width`, `format`, `quality`, `scale` | `snapshot_id`, `display`, `foreground`, `tree_hash`, `screen_fingerprint`, `nodes[]`, `image?` | Mengambil snapshot multi-window terpadu, hash integritas, dan frame biner opsional |
+| `resolve` | `snapshot_id?`, `selector`, `nodes?` | `resolve_result` (`candidates[]`, `selected_node`, `is_ambiguous`) | Menilai kandidat node dengan proteksi ambiguitas (*zero ambiguous taps*) |
+| `actNode` | `snapshot_id`, `selector`, `action`, `action_args?`, `postcondition?`, `operation_id?`, `is_submit?` | Status aksi, `verified`, `before/after` | Eksekusi aksi deterministik pada node teresolusi dengan verifikasi `tree_hash` |
+| `actAndVerify` | Sama seperti `actNode` | Sama seperti `actNode` (`require_screen_change = true`) | Eksekusi aksi dan wajib membuktikan layar berubah setelah settle |
+| `scrollUntilVisible` | `selector`, `max_scrolls?`, `direction?` | Hasil scroll dan status elemen terlihat | Menggulir layar berulang hingga target terlihat di viewport aman |
+| `waitForNode` | `selector`, `timeout_ms?`, `poll_interval_ms?` | `found`, `node` (`non_authoritative?` untuk Toast) | Polling in-memory dengan interval ter-clamp (`50..200 ms`) |
+| `waitForScreen` | `expected_package?`, `postcondition?`, `require_screen_change?`, `timeout_ms?`, `poll_interval_ms?` | `settled`, `snapshot?` | Menunggu transisi aplikasi/layar stabil |
+| `executeBatch` | `steps[]`, `timeout_total_ms?` | `BatchResult` (`status`, hasil per langkah) | Menjalankan serangkaian aksi deterministik berantai dan mengirim event `stepTrajectory` |
+| `cancelAction` | `target_request_id` | `{ "cancelled": true \| false }` | Membatalkan aksi v2 yang sedang berjalan di `CommandCancellationRegistry` |
+| `startDebugFrames` | `fps?`, `format?`, `quality?`, `scale?` | `{ "status": "started", "queue_stats" }` | Memulai sesi frame debug antrean terbatas |
+| `stopDebugFrames` | — | `{ "status": "stopped", "queue_stats" }` | Menghentikan sesi frame debug |
+| `setDisplayPower` | `on` | `{ "display_power": true \| false }` | Mengontrol daya layar headless melalui `DisplayPowerManager` (didukung di v1 & v2) |
+| `setClipboard`, `copyText`, `pasteText`, `eraseText`, `scanMedia`, `addMedia`, `waitForSettle` | Mengikuti argumen v1 | Mengikuti respon v1 | Terdaftar pada `ProtocolV2.Commands.ALL`; saat ini dieksekusi melalui jalur Protocol v1 (§3.2–§3.3) |
 
-### 10.5 Daftar 18 Kode Alasan Kanonikal (Canonical Reason Codes)
+### 6.3 Daftar 19 Canonical Reason Codes (`ProtocolV2.ReasonCodes.ALL`)
 
-| Kode `reason_code` | Retryable | Keterangan & Kondisi Terjadi |
-|---|---|---|
-| `no_node` | Tidak | Tidak ditemukan node yang cocok dengan selektor pada snapshot aktif. |
-| `ambiguous` | Tidak | Dua atau lebih kandidat node memiliki skor terlalu dekat dalam ambang batas ambiguitas (mencegah klik salah target). |
-| `invalid_bounds` | Tidak | Bounding box node target bernilai negatif, 0x0, atau berada sepenuhnya di luar layar. |
-| `stale_snapshot` | Ya | Snapshot ID yang dirujuk request sudah usang (layar telah berubah atau snapshot baru telah dibuat). |
-| `wrong_package` | Tidak | Foreground package saat eksekusi berbeda dari paket aplikasi target yang disyaratkan. |
-| `unstable_tree` | Ya | Hierarki pohon aksesibilitas berubah-ubah di tengah pembacaan (animasi atau loading). |
-| `action_not_supported` | Tidak | Node view tidak mendukung aksi aksesibilitas yang diminta (misal: mencoba setText pada node non-editable). |
-| `action_rejected` | Tidak | Sistem UI view menolak eksekusi `performAction()`. |
-| `gesture_cancelled` | Ya | Injeksi gesture aksesibilitas dibatalkan oleh WindowManager. |
-| `screen_not_changed` | Ya | Aksi telah dijalankan namun tampilan layar dan fingerprint tidak berubah pasca settle window. |
-| `unexpected_screen` | Tidak | Layar berpindah ke activity atau dialog checkpoint yang tidak diharapkan. |
-| `blocked_dialog` | Tidak | Interaksi terhalang oleh dialog sistem OS, izin runtime, atau overlay keamanan. |
-| `timeout` | Ya | Batas waktu operasi (deadline) terlampaui sebelum kondisi terpenuhi. |
-| `cancelled` | Tidak | Operasi dibatalkan secara eksplisit oleh server melalui perintah `cancelAction`. |
-| `device_busy` | Ya | Perangkat sedang menjalankan operasi kritis lain atau gesture playback concurrently. |
-| `submit_barrier` | Tidak | Aksi destruktif/finansial ditahan oleh kebijakan barrier dan memerlukan otorisasi eksplisit. |
-| `screenshot_failed` | Ya | Pengambilan tangkapan layar bitmap display gagal pada tingkat sistem. |
-| `protocol_mismatch` | Tidak | Versi protokol yang diminta tidak didukung oleh runtime APK. |
+| Kode `reason_code` | Keterangan |
+|---|---|
+| `no_node` | Tidak ditemukan node yang cocok dengan selektor pada snapshot aktif |
+| `ambiguous` | Dua atau lebih kandidat node memiliki skor terlalu dekat (mencegah salah ketuk) |
+| `invalid_bounds` | Bounding box node target kosong (`0x0`), negatif, atau di luar layar |
+| `stale_snapshot` | `snapshot_id` tidak ditemukan, kedaluwarsa (>30 detik), atau `tree_hash` layar sudah berubah |
+| `wrong_package` | Foreground package berbeda dari `expected_package` yang diminta |
+| `unstable_tree` | Hierarki pohon aksesibilitas terus berubah di tengah pembacaan |
+| `action_not_supported` | Command atau aksi node tidak didukung (misal command v2 tidak dikenal atau node non-editable) |
+| `action_rejected` | Sistem UI menolak `performAction()` atau `request_id` kosong pada Protocol v2 |
+| `gesture_cancelled` | Injeksi gestur dibatalkan oleh `WindowManager` / sistem |
+| `screen_not_changed` | Aksi dijalankan tetapi tampilan dan `screen_fingerprint` tidak berubah setelah settle |
+| `unexpected_screen` | Layar berpindah ke paket atau dialog yang tidak diharapkan |
+| `blocked_dialog` | Interaksi terhalang dialog sistem OS, izin runtime, atau overlay keamanan |
+| `timeout` | Batas waktu operasi (`timeout_ms` / `deadline_ms`) terlampaui |
+| `cancelled` | Operasi dibatalkan secara eksplisit melalui `cancelAction` |
+| `device_busy` | Lock mutasi aktif, `request_id` duplikat in-flight, atau layanan aksesibilitas belum siap |
+| `submit_barrier` | Aksi submit ber-`operation_id` / `idempotency_key` sama ditolak untuk mencegah eksekusi ganda |
+| `screenshot_failed` | Pengambilan bitmap screenshot gagal pada tingkat sistem |
+| `protocol_mismatch` | `protocol_version` di luar rentang yang didukung (`1..2`) |
+| `batch_step_failed` | Salah satu langkah di dalam `executeBatch` gagal memenuhi kondisi |
 
+### 6.4 SnapshotRegistry, MutationGuard & Submit Barrier
 
-### 10.6 SnapshotRegistry Lifecycle & Stale Snapshot Invariant
+1. **`SnapshotRegistry`**: cache memori LRU berkapasitas 5 snapshot dengan TTL 30 detik. Setiap `observe` mendaftarkan snapshot baru dan `tree_hash`.
+2. **`MutationGuard` & Submit Barrier**:
+   - Hanya satu aksi mutasi (`actNode` / `actAndVerify`) aktif per perangkat pada satu waktu; permintaan konkuren ditolak dengan `device_busy`.
+   - Permintaan dengan `is_submit: true` dan `operation_id` / `idempotency_key` dicatat selama TTL 10 menit; replay ditolak dengan `submit_barrier`.
 
-1. **Kapasitas & Retensi (LRU):** Snapshot disimpan dalam cache memori berkapasitas 5 entri dengan TTL 30 detik (`SnapshotRegistry`).
-2. **Pendaftaran Otomatis:** Setiap eksekusi `observe` secara otomatis mendaftarkan snapshot baru dan memperbarui `latestSnapshotId`.
-3. **Penolakan Snapshot Kadaluarsa:** Perintah mutasi (`actNode`, `actAndVerify`) mewajibkan `snapshot_id`. Bila ID tidak ditemukan atau telah berumur lebih dari 30 detik, perintah ditolak seketika dengan `reason_code: "stale_snapshot"` (`retryable: true`).
-4. **Verifikasi Integritas Pohon (`expectedTreeHash`):** Perintah `actNode` memvalidasi `treeHash` sebelum aksi dieksekusi terhadap hash snapshot yang didaftarkan. Bila layar telah bergeser/berubah sebelum klik dieksekusi, perintah ditolak dengan `stale_snapshot`.
+---
 
-### 10.7 Durable Submit Barrier & Idempotency Key
+## 7. Protokol Frame Biner (Two-Message JPEG) & Remote Control Lokal
 
-1. **Barrier Operasi Finansial / Destruktif:** Untuk aksi submit formulir atau pos publikasi, request menyertakan `operation_id` (atau `idempotency_key`) dan/atau `is_submit: true`.
-2. **Pencegahan Replay Lintas Request ID:** `MutationGuard` mencatat `operation_id` ke dalam tabel in-memory dengan retensi TTL 10 menit (`SUBMIT_TTL_MS = 600000`).
-3. **Penolakan Duplikasi:** Jika client mengulang permintaan yang sama menggunakan `request_id` baru tetapi membawa `operation_id` yang sama, perintah kedua ditolak seketika dengan `reason_code: "submit_barrier"` (`retryable: false`).
-4. **Single Mutation Lock:** Maksimal hanya satu aksi mutasi aktif diperbolehkan per perangkat. Request mutasi konkuren yang datang bersamaan ditolak dengan `reason_code: "device_busy"` (`retryable: true`).
-### 10.8 Handshake Kapabilitas Protokol
-
-APK melaporkan dukungan protokol secara eksplisit kepada server melalui array `protocol_versions`:
-- **WebSocket Hello (`register`):** Pesan registrasi menyertakan field `"protocol_versions": [1, 2]`.
-- **Command `capabilities`:** Snapshot kapabilitas menyertakan field `"protocol_versions": [1, 2]`.
-
-### 10.9 Protokol Streaming Live & Dua Pesan Berpasangan (Two-Message Protocol)
-
-Streaming frame layar (melalui `startDebugFrames` maupun payload `observe`) menggunakan protokol dua pesan berpasangan yang deterministik dan efisien memori:
-
-1. **Format Gambar Resmi: Pure JPEG (dan PNG untuk Lossless)**:
-   - Standar: `format = "jpeg"`, `maxWidth = 480`, `quality = 75` (dibatasi ketat di rentang 30–95).
-   - Resolusi asli layar (misal 1080x2400) di-downscale secara proporsional sebelum kompresi sehingga memori uncompressed turun dari 10.3 MB ke ~2 MB dan waktu kompresi CPU turun dari 45 ms ke ~8 ms.
-   - **WebP DILARANG KERAS**: Format WebP telah usang. Permintaan dengan `format: "webp"` langsung ditolak dengan `reason_code: "unsupported_image_format"`.
-2. **Nol Magic Byte di WebSocket Binary**:
-   - Frame binary WebSocket murni 100% byte JPEG (`0xFF, 0xD8, ...`) tanpa prefiks magic byte byte-header. Browser dapat langsung memanggil `createImageBitmap(blob)` tanpa perlu operasi byte slicing di JavaScript.
-3. **Pesan Berpasangan (Two-Message Sequence)**:
-   - **Pesan 1 (WebSocket Text - JSON `frame_meta`)**:
-     ```json
-     {
-       "type": "frame_meta",
-       "session_id": "sess_live_1",
-       "binary_message_id": "sess_live_1:1",
-       "frame_seq": 1,
-       "format": "jpeg",
-       "width": 480,
-       "height": 1066,
-       "source_width": 1080,
-       "source_height": 2400,
-       "source_scale": 0.4444,
-       "quality": 75,
-       "byte_length": 22450,
-       "timestamp_ms": 1729500000000
-     }
-     ```
-   - **Pesan 2 (WebSocket Binary Frame)**: Raw JPEG bytes.
-   - **Acknowledge dari Browser**: `{"type": "ack_frame", "session_id": "sess_live_1", "binary_message_id": "sess_live_1:1"}`.
-   - **Pencegahan Kebocoran VRAM Browser**: Browser wajib memanggil `bitmap.close()` segera setelah `ctx.drawImage()` dijalankan.
-4. **Scheduler Deterministik 1–2 FPS & Flow Control 1-in-Flight (`FrameFlow`)**:
-   - Maksimal 1 frame in-flight per sesi live streaming.
-   - Timeout 2000 ms auto-unblock jika ACK hilang atau terlambat di jaringan.
-   - Kebijakan *drop-newest*: jika browser belum mengirimkan ACK dan interval FPS berikutnya tiba, frame baru dibatalkan agar tidak membebani buffer TCP/WebSocket.
-   - Guard sesi tunggal: jika ada request streaming baru saat sesi lain aktif dengan ID berbeda, request ditolak dengan `reason_code: "device_busy"`.
-   - Preflight capture: frame pertama diambil dan divalidasi sebelum mengembalikan respons sukses start.
-
-### 10.10 Protokol Kontrol Interaktif Realtime (Touch, Gestures, Navigation)
-
-Selain command AI terstruktur Protocol v2, antarmuka web viewer (`tools/browser-viewer/index.html`) dan operator manusia dapat mengirimkan command kontrol interaktif realtime berikut:
-
-1. **`tap` (Ketukan Layar)**:
-   - Request: `{"id": 101, "cmd": "tap", "x": 540, "y": 1200}`
-   - Jalur eksekusi: Shell ADB `input tap x y` bila UID 2000 siap; fallback `dispatchGesture()` aksesibilitas.
-2. **`swipe` (Geseran / Scroll Layar)**:
-   - Request: `{"id": 102, "cmd": "swipe", "x1": 540, "y1": 1800, "x2": 540, "y2": 600, "duration": 250}`
-   - Jalur eksekusi: Shell ADB `input swipe x1 y1 x2 y2 duration` bila siap; fallback `dispatchGesture()` garis lurus.
-3. **Navigasi Tombol Sistem**:
-   - `back`: `{"id": 103, "cmd": "back"}` → `GLOBAL_ACTION_BACK`
-   - `home`: `{"id": 104, "cmd": "home"}` → `GLOBAL_ACTION_HOME`
-   - `recents`: `{"id": 105, "cmd": "recents"}` → `GLOBAL_ACTION_RECENTS`
-   - `wake`: `{"id": 106, "cmd": "wake"}` → Menyalakan layar bila padam / mengunci bila hidup.
-4. **Pengetikan Teks Langsung**:
-   - `setText`: `{"id": 107, "cmd": "setText", "text": "halo dunia"}` → Mengetik teks ke node input yang sedang fokus.
-
-### 10.11 Rujukan Fixture Netral (JSON Contracts)
-
-Spesifikasi data lengkap, payload request/response, dan skenario pengujian disimpan secara netral di:
-- `docs/contracts/v1-fixtures.json` : Fixture lengkap command legacy v1 (termasuk kasus kegagalan dan envelope kontradiktif).
-- `docs/contracts/v2-fixtures.json` : Fixture lengkap Protocol Version 2 untuk seluruh command baru, two-message protocol, dan ke-18 canonical reason codes.
-- `docs/contracts/capability-fixture.json` : Snapshot referensi respon `capabilities` aktual dengan `protocol_versions: [1, 2]`.
-
-## 11. Maestro Parity & High-Performance On-Device Automation Commands
-
-Menutup 5 celah fungsionalitas (gaps) pada APK Kotlin agar memiliki paritas 1:1 dengan kapabilitas engine Maestro, mendukung eksekusi alur kerja YAML tanpa ketergantungan pada UiAutomator2 eksternal, dan mengeliminasi latensi WebSocket round-trip.
-
-### 11.1 `setClipboard`
-Mengisi clipboard sistem Android dengan teks (termasuk emoji, unicode, dan newline) tanpa risiko shell escaping.
-* **Request:**
-  ```json
-  {
-    "id": 101,
-    "cmd": "setClipboard",
-    "text": "Caption promo spesial 🔥🚀\nLink di bio!"
-  }
-  ```
-* **Response:**
-  ```json
-  {
-    "id": 101,
-    "ok": true,
-    "result": { "ok": true, "length": 42 }
-  }
-  ```
-
-### 11.2 `copyText`
-Membaca teks atau contentDescription dari node target (atau node yang sedang difokuskan), mengisi clipboard sistem, dan mengembalikannya ke server.
-* **Request:**
-  ```json
-  {
-    "id": 101,
-    "cmd": "copyText",
-    "target": { "node_id": "optional_node_id" }
-  }
-  ```
-* **Response:**
-  ```json
-  {
-    "id": 101,
-    "ok": true,
-    "result": { "ok": true, "text": "Teks yang disalin" }
-  }
-  ```
-
-### 11.3 `pasteText`
-Menempelkan teks clipboard ke node target atau node yang sedang fokus melalui `ACTION_PASTE`. Jika tidak didukung atau target tidak ada, fallback ke shell ADB UID 2000 (`input keyevent 279`).
-* **Request:**
-  ```json
-  {
-    "id": 102,
-    "cmd": "pasteText",
-    "target": { "node_id": "optional_node_id" }
-  }
-  ```
-* **Response:**
-  ```json
-  {
-    "id": 102,
-    "ok": true,
-    "result": { "ok": true, "action_performed": true }
-  }
-  ```
-
-### 11.4 `eraseText`
-Menghapus teks bertahap tanpa perlu `pm clear` (menghindari logout akun aplikasi).
-* **Request:**
-  ```json
-  {
-    "id": 103,
-    "cmd": "eraseText",
-    "characters": 25
-  }
-  ```
-* **Response:**
-  ```json
-  {
-    "id": 103,
-    "ok": true,
-    "result": { "ok": true, "erased_count": 25 }
-  }
-  ```
-
-### 11.5 `scanMedia` / `addMedia`
-Memindai file media baru di penyimpanan internal agar langsung terindeks ke MediaStore Android dan muncul di Galeri aplikasi (Instagram/TikTok Picker).
-* **Request:**
-  ```json
-  {
-    "id": 104,
-    "cmd": "scanMedia",
-    "path": "/sdcard/DCIM/GoSosmed/gosmed_video.mp4"
-  }
-  ```
-* **Response:**
-  ```json
-  {
-    "id": 104,
-    "ok": true,
-    "result": {
-      "ok": true,
-      "path": "/sdcard/DCIM/GoSosmed/gosmed_video.mp4",
-      "uri": "content://media/external/video/media/12345"
-    }
-  }
-  ```
-
-### 11.6 `waitForSettle`
-Sinkronisasi kestabilan UI lokal di perangkat tanpa WebSocket round-trip terus-menerus.
-* **Request:**
-  ```json
-  {
-    "id": 105,
-    "cmd": "waitForSettle",
-    "timeout_ms": 4000,
-    "settle_ms": 500
-  }
-  ```
-* **Response:**
-  ```json
-  {
-    "id": 105,
-    "ok": true,
-    "result": {
-      "ok": true,
-      "settled": true,
-      "duration_ms": 620,
-      "tree_hash": "a1b2c3d4..."
-    }
-  }
-  ```
+1. **Two-Message JPEG Protocol (`observe` dengan `include_image: true` / `startDebugFrames`)**:
+   - **Format:** `jpeg` (standar `max_width = 480`, `quality = 75`, rentang `30..95`) atau `png`. Format `webp` ditolak eksplisit.
+   - **Pesan 1 (Text JSON `frame_meta`):** berisi `type: "frame_meta"`, `session_id`, `binary_message_id`, `frame_seq`, `format`, `width`, `height`, `source_width`, `source_height`, `source_scale`, `quality`, `byte_length`, `timestamp_ms`.
+   - **Pesan 2 (Binary Frame):** byte mentah JPEG/PNG murni tanpa header magic byte tambahan.
+   - **Flow control:** `ack_frame` dengan batas 1-in-flight (`FrameFlow`, timeout auto-unblock 2000 ms, kebijakan *drop-newest*).
+2. **Protokol Remote Control Lokal (`LocalWebServer`, port `8765`/`8766`)**:
+   - Melayani web viewer (`tools/browser-viewer/` & `assets/html/`) di LAN Wi-Fi dengan proteksi PIN 6-digit, cookie 192-bit `HttpOnly`, validasi `Origin`, thread pool terbatas, dan *path confinement* penyimpanan publik (detail di [SECURITY.md](SECURITY.md)).

@@ -152,9 +152,7 @@ memasangkan HP dengan dirinya sendiri, jadi alamatnya selalu `127.0.0.1`
 penemuan mDNS. Setelah pairing, penyambungan juga memakai mDNS, sehingga IP
 Wi-Fi tidak perlu diketahui sama sekali.
 
-> Ada kotak melayang (floating window) yang muncul sebagai jalur alternatif
-> bila izin overlay Anda aktif. Itu **bonus** — jalur notifikasi di atas selalu
-> bisa dipakai walau kotak melayang diblokir oleh MIUI/HyperOS.
+> Jalur pairing resmi memakai **notifikasi inline** (`RemoteInput`) tanpa kotak melayang (*overlay*), sehingga layar kode 6 angka tidak tertutup atau berubah saat Anda mengetik kode.
 
 > **Kode pairing hanya berlaku 10 menit.** Bila kedaluwarsa, buat kode baru
 > dari layar Debug nirkabel.
@@ -179,7 +177,7 @@ restart"**, itu memang keadaannya — cukup hubungkan ulang dengan cara di atas.
 | Notifikasi pairing tidak muncul | Izin Notifikasi belum diberikan | Tab Setup → baris Notifikasi → **Izinkan** |
 | Muncul "Kode pairing salah/kedaluwarsa" | Kode sudah lewat 10 menit, atau layar kode sempat ditutup | Buat kode baru, lalu ketik lewat notifikasi **tanpa** menutup layar kode |
 | Muncul "Port pairing belum terdeteksi" | Debug nirkabel belum aktif saat kode diketik | Aktifkan Debug nirkabel dulu, lalu coba lagi |
-| Kotak melayang tidak muncul | MIUI/HyperOS memblokir jendela latar belakang | Tidak masalah — pakai notifikasi; atau aktifkan "Tampilkan jendela pop-up saat berjalan di latar belakang" |
+| Notifikasi pairing tidak muncul | Izin Notifikasi belum diberikan | Tab Setup → baris Notifikasi → **Izinkan** |
 | Muncul "Koneksi otomasi terputus" | Debug nirkabel dimatikan sistem | Nyalakan lagi lalu pairing |
 | Otomasi berhenti sendiri setelah beberapa menit | Penghemat baterai mematikan aplikasi | Atur "Tanpa batasan" (lihat catatan MIUI) |
 | Semua berhasil tapi profil terbaca salah | Aplikasi sosial login sebagai akun berbeda | Periksa akun mana yang login di aplikasi itu |
