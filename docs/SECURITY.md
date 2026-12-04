@@ -65,11 +65,14 @@ Mulai versi `1.2.3-dev.1`, server lokal HP dilindungi 5 lapis:
  [4] Validasi Origin pada WebSocket (Cegah serangan DNS Rebinding)
        │
        ▼
- [5] Batas Maksimal 4 Klien Bersamaan (Cegah DoS memori/CPU)
+ [5] Batas Maksimal 4 Klien WS Bersamaan + Thread Pool Terbatas (16 thread) & Backpressure
+       │
+       ▼
+ [6] Path Confinement pada API Berkas (Hanya direktori penyimpanan publik /sdcard & /storage/emulated)
 ```
 
 ### 3.1 Mengapa PIN 6 Digit Aman Meskipun Kode Publik?
-- PIN diacak setiap kali Remote Controller dinyalakan (`SecureRandom.nextInt(1_000_000)`).
+- PIN diacak setiap kali Remote Controller dinyalakan (`SecureRandom.nextInt(1_000_000)`) dengan `pinRequired = true` secara default.
 - PIN **hanya tampil di layar fisik HP**, tidak pernah dikirim lewat jaringan
   sebelum pengguna mengetikkannya.
 - Penyerang yang membaca kode publik di GitHub tetap menghadapi ruang kombinasi
@@ -79,8 +82,11 @@ Mulai versi `1.2.3-dev.1`, server lokal HP dilindungi 5 lapis:
 ### 3.2 Mengapa `Origin` Harus Divalidasi?
 Serangan *DNS Rebinding / Cross-Site WebSocket Hijacking*: korban membuka situs
 web berbahaya di PC, situs tersebut menjalankan JavaScript yang mencoba
-menyambung ke `ws://192.168.1.125:8765/ws`. Karena browser menyertakan header
+menyambung ke `ws://192.168.1.x:8765/ws`. Karena browser menyertakan header
 `Origin: https://evil.com`, server langsung menolak dengan `403 Forbidden`.
+
+### 3.3 Path Confinement (v1.2.22+)
+Seluruh endpoint file manager (`/api/files`, upload, delete) dibatasi secara kanonikal agar hanya dapat mengakses direktori penyimpanan eksternal publik (`/sdcard`, `/storage/emulated`, dan external storage app). Percobaan path traversal (`../`), akses `/etc`, atau pembacaan `shared_prefs` ditolak dengan `403 Forbidden` (`path_not_allowed`).
 
 ---
 

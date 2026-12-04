@@ -2,7 +2,7 @@
 
 > **Single source of truth for ALL coding agents working in THIS repository** (DeepSeek Harness, Claude Code, WorkBuddy, Codex, Gemini CLI).
 > This is the **PUBLIC** Android repo. Read this before touching anything.
-> Last Updated: 2026-09-14 · Current version: see `app/build.gradle.kts` (do not trust a number written in prose anywhere).
+> Last Updated: 2026-12-04 · Current version: see `app/build.gradle.kts` (do not trust a number written in prose anywhere).
 
 ---
 
@@ -12,8 +12,7 @@
 |---|---|
 | **Repo** | `https://github.com/dedy45/gososmed-mobile-agent` — **PUBLIC**, Apache-2.0 |
 | **What it is** | Android Kotlin agent app ("BYOD Local Device Bridge"). Runs on the user's own phone, connects **outbound** over WebSocket to the GoSosmed backend, and executes UI automation via AccessibilityService. |
-| **What it is NOT** | Not the backend. Not the web app. Not the database. Those live in a **separate private monorepo**: `C:\Users\dedy\Documents\Go-sosmed`. |
-| **Local path** | `C:\Users\dedy\Documents\gososmed-mobile-agent` |
+| **What it is NOT** | Not the backend. Not the web app. Not the database. Those live in a **separate private repository**. |
 | **Why it is public** | It requests **AccessibilityService** — the strongest Android permission, able to read any screen and act on the user's behalf. Asking for that trust with an unauditable binary is not acceptable. Keep the code auditable. |
 
 ### 1.1 Boundary rule (hard)
@@ -89,8 +88,8 @@ gradle assembleRelease
 "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs app/build/outputs/apk/release/*.apk
 ```
 
-> **Local toolchain is preinstalled** at `C:\Users\dedy\tools` (JDK 17, Gradle 8.9, SDK 34),
-> matching CI exactly. This repo has **no** Gradle wrapper — never call `./gradlew`.
+> **Local toolchain** (JDK 17, Gradle 8.9, Android SDK 34) must match CI exactly.
+> This repo has **no** Gradle wrapper — never call `./gradlew`.
 > See [`docs/TOOLCHAIN-LOKAL.md`](docs/TOOLCHAIN-LOKAL.md) for the environment setup.
 
 **Test files live in `app/src/test/java/com/gososmed/agent/`** (`AgentCommandTest`, `HierarchySerializerTest`, `privileged/AdbShellOutputTest`, `privileged/AdbTlsProviderTest`, `privileged/PairingDialogParserTest`). Add a regression test for every behavioural fix. Unit tests run on the JVM — they **cannot** prove device behaviour; say so explicitly in your report.
@@ -105,7 +104,8 @@ gradle assembleRelease
 - ❌ **NO committing `*.apk`, `*.jks`, `*.keystore`, or build output.**
 - ❌ **NO claiming "fixed" without device evidence.** Compilation + unit tests passing is not device verification. State the gap.
 - ❌ **NO stable tag for an untested build** (see §2).
-- ❌ **NO editing the private monorepo** (`C:\Users\dedy\Documents\Go-sosmed`).
+- ❌ **NO editing the separate private backend/web repository** from a session in this repo.
+- ❌ **NO force-adding (`git add -f`) local-only / gitignored artifacts** (`docs/plans/`, `docs/superpowers/`, `docs/DB-AND-API-MAP.md`, `docs/5-testing/`, `docs/contracts/`, `.audit/`, `.serena/`). Those stay strictly local and must NEVER be committed to `dev` or `main`.
 - ❌ **NO force push, NO `--no-verify`.**
 - ❌ **NO silent `return` on a failed permission/state check.** If an overlay cannot be shown or a precondition is unmet, surface it in the UI. Silent returns produced the "button does nothing" class of bug that took multiple releases to find.
 - ❌ **NO unguarded code in `onStartCommand()`.** See §5.1 — an uncaught exception there kills the whole process, including the AccessibilityService.
@@ -153,17 +153,21 @@ Do not attach a `RemoteInput` action before the pairing port is known, and do no
 5. `README.md` version reference updated if it states a version in prose.
 ---
 
-## 7. Documentation map
+## 7. Documentation map (Public SOT)
 
 | File | Contents |
-| `README.md` | Public-facing: why the repo is open, setup, release channels, feature checklist |
+|---|---|
+| `README.md` / `README.en.md` | Public-facing: why the repo is open, dual-engine overview, Trust Center, setup, release channels |
 | `CHANGELOG.md` | Keep a Changelog + SemVer. **Release notes are generated from this** by `release.yml` — keep the `## [X.Y.Z]` heading format exact |
 | `docs/README.md` | **Public Documentation Hub & Trust Center** — open tools catalog, security boundaries, and document directory index |
-| `docs/PAIRING-FLOW.md` | Pairing flow design |
-| `docs/TRANSPORT-ADB-LOKAL.md` | Local ADB transport |
-| `docs/SHIZUKU-TRANSPORT.md` | Legacy Shizuku transport (deprecated path) |
-| `docs/AGENT-COMMAND-CONTRACT.md` | **The wire contract** — which commands the agent accepts and what data it sends to the server. Keep this in sync with `AgentWsClient.kt` |
-| `docs/DB-AND-API-MAP.md` | How this app maps onto backend tables/endpoints |
+| `docs/SECURITY.md` | LocalWebServer threat model, PIN/cookie auth, Origin validation, path confinement |
+| `docs/PAIRING-FLOW.md` | Pairing flow design (server pairing + local ADB notification flow) |
+| `docs/TRANSPORT-ADB-LOKAL.md` | Local ADB transport (`libadb-android` UID 2000) |
+| `docs/SHIZUKU-TRANSPORT.md` | Legacy Shizuku transport (historical archive; removed in v0.9.0) |
+| `docs/AGENT-COMMAND-CONTRACT.md` | **The public wire contract** — Protocol v1 & v2 envelopes, commands, capabilities, and reason codes. Keep in sync with `AgentCommand.kt`, `ProtocolV2.kt`, and `AgentWsClient.kt` |
 | `docs/SETUP-3-LANGKAH.md` | User-facing 3-step setup guide |
-| `docs/F0-LIBRARY-VALIDATION.md` | Library validation notes |
-| `docs/plans/` | Architecture plans: MediaCodec H.264 zero-copy streaming, Deterministic Android Portal v2, and browser viewer analysis |
+| `docs/TOOLCHAIN-LOKAL.md` | Local JDK 17 / Gradle 8.9 / SDK 34 build & test guide |
+| `docs/F0-LIBRARY-VALIDATION.md` | Library validation notes (`libadb-android`) |
+| `skills/gososmed-mobile-mcp/SKILL.md` | Canonical AI coding agent MCP usage skill |
+
+> **Local-only directories (gitignored, never public):** `docs/plans/`, `docs/superpowers/`, `docs/DB-AND-API-MAP.md`, `docs/5-testing/`, `docs/contracts/`, `.audit/`, `.serena/`.

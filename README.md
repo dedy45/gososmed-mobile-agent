@@ -89,7 +89,7 @@ GoSosmed Agent menyertakan engine streaming layar perangkat keras (*hardware-acc
 * **Batasan & Desain Arsitektur:**
   * Streaming video resolusi tinggi (720p/1080p pada 60 FPS) secara kontinu membutuhkan *bandwidth* konstan sebesar **2 s/d 5 Mbps per HP aktif**.
   * Melakukan relay streaming video untuk puluhan HP secara simultan melalui server cloud publik menimbulkan lonjakan beban bandwidth server dan menuntut infrastruktur WebRTC/TURN dedicated berbiaya tinggi.
-  * Jalur remote relay melalui dasbor cloud web (`https://dev-app.bamsbung.id/byod`) hanya disediakan khusus untuk paket langganan enterprise / user plan berbayar.
+  * Jalur remote relay melalui dasbor cloud web ([bamsbung.id](https://bamsbung.id)) hanya disediakan khusus untuk paket langganan enterprise / user plan berbayar.
   * Pengguna open-source dapat menggunakan jalur browser lokal LAN secara penuh tanpa batasan kuota.
 
 ---

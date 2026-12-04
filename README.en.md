@@ -13,7 +13,7 @@ This application connects physical Android smartphones directly to the GoSosmed 
 [![System Status](https://img.shields.io/badge/status-status.bamsbung.id-10b981)](https://status.bamsbung.id)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Active Version: v1.2.8-dev.1 (Dev Channel) / v1.2.7 (Stable).**  
+> **Active Branch `dev`: `v1.2.23-dev.1` (above production stable release `v1.2.22`).**  
 > Single Source of Truth (SSoT): `app/build.gradle.kts` (`versionName`) and [GitHub Releases](https://github.com/dedy45/gososmed-mobile-agent/releases).  
 > **Standalone & Fully Integrated:** Since v0.9.0, privileged shell capabilities equivalent to ADB UID 2000 are built directly into this APK. You **no longer need Shizuku** or external pairing utilities.
 ---
@@ -89,7 +89,7 @@ GoSosmed Agent incorporates a zero-copy hardware screen streaming engine and rea
 * **Transparent Rationale:**
   * Continuous 60 FPS high-definition video streaming (720p/1080p) consumes **2 to 5 Mbps of continuous upstream bandwidth per active device**.
   * Relaying live streams for dozens of devices across public cloud servers incurs severe server bandwidth costs and demands dedicated WebRTC/TURN infrastructure.
-  * As a consequence, remote relay through the central cloud dashboard (`https://dev-app.bamsbung.id/byod`) is reserved exclusively for paid enterprise subscription plans.
+  * As a consequence, remote relay through the central cloud dashboard ([bamsbung.id](https://bamsbung.id)) is reserved exclusively for paid enterprise subscription plans.
   * Open-source and BYOD users can utilize the local LAN browser viewer for unlimited, unmetered access.
 
 ---
@@ -107,9 +107,9 @@ Because this agent operates on personal devices and requests the **Accessibility
 * **Personal Media Is 100% Untouched:** Media deletion routines are cryptographically and strictly locked to file prefixes `gosmed_*`, `reel_*`, and `staged_*`.
 * **Guaranteed Privacy:** Personal camera photos, family videos, and private downloads (`IMG_*`, `VID_*`, WhatsApp Media) are **contractually and programmatically isolated and will never be accessed or deleted**.
 
-### 3. Least-Privilege Shell Execution
-* Privileged shell commands are strictly whitelisted in `PrivilegedShell.ALLOWED_BINARIES`: only allowing `am`, `input`, `pm`, `dumpsys`, `wm`, `settings`, `cmd`, `rm`, and `svc`.
-* Malicious actions—such as inspecting SMS messages, reading contacts, or tampering with core operating system files—are fundamentally blocked at the APK kernel level.
+### 3. Least-Privilege Shell Execution & Guardrails (`PrivilegedShell`)
+* Local ADB shell execution is guarded by `PrivilegedShell.BLOCKED_BINARIES` and `BLOCKED_PATTERNS`, blocking destructive binaries and dangerous patterns before execution (including `reboot`, `poweroff`, `dd`, `mkfs`, `fastboot`, `insmod`, `su`, `magisk`, `run-as`, and root/partition wipe patterns).
+* Commands that pass validation still run strictly under the `shell` (UID 2000) privilege boundary, never root.
 
 ### 4. Unidirectional Network Security (Outbound-Only TLS)
 * Your phone does not need a public IP address, requires no open inbound listening ports, and cannot be reached externally. All communication flows through an outbound persistent TLS 1.3 WebSocket authenticated via single-use pairing codes.

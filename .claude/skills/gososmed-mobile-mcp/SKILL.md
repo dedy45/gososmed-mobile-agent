@@ -26,7 +26,7 @@ GoSosmed MCP Hub menghubungkan model AI langsung ke runtime ponsel Android melal
                         ▼
 ┌──────────────────────────────────────────────┐
 │        GoSosmed MCP Server (:8080 / :8081)   │
-│            internal/mcphub/                  │
+│                  (MCP Hub)                   │
 │   - 24 Tools Resmi & Protokol v2             │
 │   - Smart Auto-Serial Device Resolver        │
 │   - 3 Built-in Prompts & 2 Live Resources    │
@@ -170,7 +170,7 @@ Setiap tugas automasi wajib mengikuti alur baku berikut:
 21. **`list_devices`**: Daftar perangkat fisik terhubung, status baterai, dan ketersediaan agent online.
 22. **`check_device_status`**: Diagnostik mendalam aksesibilitas, WebSocket link, dan status ADB loopback.
 23. **`list_accounts`**: Daftar akun media sosial yang terikat ke perangkat Android.
-24. **`schedule_post`**: Menjadwalkan postingan konten langsung ke antrian PostgreSQL GoSosmed.
+24. **`schedule_post`**: Menjadwalkan postingan konten langsung ke antrian penjadwalan GoSosmed.
 
 ---
 
