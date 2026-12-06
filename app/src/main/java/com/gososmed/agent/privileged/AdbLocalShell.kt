@@ -211,6 +211,10 @@ internal class AdbLocalShell(
     @Volatile
     private var activeStream: AdbStream? = null
 
+    /** Menandai penutupan stream sengaja karena timeout agar execOnIo tidak memutus koneksi sehat. */
+    @Volatile
+    private var streamTimedOut = false
+
     init {
         activePort = loadCachedPort()
         setApi(android.os.Build.VERSION.SDK_INT)
@@ -283,7 +287,9 @@ internal class AdbLocalShell(
         return try {
             future.get(timeoutMs + GRACE_MS, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
-            // Batalkan upaya + tutup stream supaya read() yang menggantung lepas.
+            // Tandai timeout sebelum menutup stream agar execOnIo tidak membongkar
+            // koneksi ADB TLS yang masih sehat dan memicu churn notifikasi sistem.
+            streamTimedOut = true
             future.cancel(true)
             closeActiveStream()
             ShellResult(
@@ -368,6 +374,7 @@ internal class AdbLocalShell(
         return try {
             future.get(timeoutMs + GRACE_MS, TimeUnit.MILLISECONDS) == true
         } catch (_: Throwable) {
+            future.cancel(true)
             false
         }
     }
@@ -504,6 +511,7 @@ internal class AdbLocalShell(
 
     /** Dipakai [AdbPairingController] untuk memulihkan status "pernah dipasangkan". */
     fun markPaired(value: Boolean) {
+        if (paired == value) return
         paired = value
         notifyStateChanged()
     }
@@ -511,6 +519,7 @@ internal class AdbLocalShell(
     // ------------------------------------------------------------------ internal
 
     private fun execOnIo(command: String, timeoutMs: Long): ShellResult {
+        streamTimedOut = false
         if (needsReconnect(linkUp, isConnectionHealthy())) {
             val recovered = doEnsureConnected(2500L)
             if (!recovered || !linkUp) {
@@ -535,11 +544,19 @@ internal class AdbLocalShell(
                 failure = null,
             )
         } catch (t: Throwable) {
-            if (t is java.io.IOException) {
+            val wasTimeout = streamTimedOut || Thread.currentThread().isInterrupted
+            if (wasTimeout) {
+                // Jangan bongkar koneksi sehat dan jangan ulangi command yang sudah timeout.
+                return ShellResult(
+                    ok = false, exitCode = -1, stdout = "", stderr = "",
+                    failure = "adb_timeout: perintah melewati batas ${timeoutMs}ms",
+                )
+            }
+            if (t is java.io.IOException && !isConnectionHealthy()) {
                 linkUp = false
                 activePort = -1
                 notifyStateChanged()
-                // Coba auto-reconnect 1x dan retry jika koneksi terputus tiba-tiba
+                // Coba auto-reconnect 1x dan retry jika koneksi benar-benar terputus
                 val recovered = doEnsureConnected(2000L)
                 if (recovered && linkUp) {
                     var retryStream: AdbStream? = null
@@ -572,6 +589,7 @@ internal class AdbLocalShell(
             )
         } finally {
             activeStream = null
+            streamTimedOut = false
             try {
                 stream?.close()
             } catch (_: Throwable) {
@@ -582,24 +600,26 @@ internal class AdbLocalShell(
     }
 
     /**
-     * Baca keluaran sampai penanda exit muncul, stream ditutup peer, atau
-     * deadline lewat.
-     *
-     * Berhenti begitu penanda terbaca (tidak menunggu stream ditutup) menghemat
-     * satu round-trip untuk perintah yang sudah jelas selesai.
+     * Baca keluaran sampai penanda exit + baris barunya muncul, stream ditutup peer,
+     * atau deadline lewat. Menggunakan ByteArrayOutputStream agar karakter UTF-8
+     * multi-byte yang terpotong batas chunk tidak korup.
      */
     private fun readAll(stream: AdbStream, timeoutMs: Long): String {
-        val out = StringBuilder()
+        val rawBytes = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(READ_CHUNK)
         val input = stream.openInputStream()
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val read = input.read(buffer)
             if (read <= 0) break
-            out.append(String(buffer, 0, read, Charsets.UTF_8))
-            if (out.contains(AdbShellOutput.MARKER)) break
+            rawBytes.write(buffer, 0, read)
+            val current = rawBytes.toString(Charsets.UTF_8.name())
+            val markerIdx = current.indexOf(AdbShellOutput.MARKER)
+            if (markerIdx >= 0 && current.indexOf('\n', markerIdx + AdbShellOutput.MARKER.length) >= 0) {
+                return current
+            }
         }
-        return out.toString()
+        return rawBytes.toString(Charsets.UTF_8.name())
     }
 
     /**

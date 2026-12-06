@@ -3,21 +3,25 @@
 > Dokumen alur publik. Bagian internal server (skema DB, handler, keputusan
 > keamanan detail) tidak dibahas di sini — repo server privat.
 
-## Alur koneksi (ringkas) — v0.4.0: auto-pairing tanpa ketik manual
+## Alur koneksi (ringkas) — App Links Opsi C + auto-pairing aman
 
 ```
 HP (agent APK)                          Server (GoSosmed agenthub)
 ────────────────                        ──────────────────────────
 CARA UTAMA (1-tap, tanpa mengetik):
-1. Buka dasbor GoSosmed di browser HP
+1. Buka dasbor GoSosmed (PWA / TWA Play Store id.bamsbung.app / browser)
 2. Menu HP Pengguna (BYOD) → "Terbitkan kode pairing"
 3. Tap tombol "Hubungkan HP ini"
-   → tautan gososmed://pair?ws=…&code=…
-     membuka aplikasi agent, kode terisi
-     otomatis, koneksi langsung dijalin
+   → App Link https://pair.bamsbung.id/pair-agent?env=prod&code=<KODE8>&return_to=byod
+     (atau cadangan gososmed://pair?env=prod&ws=...&code=...)
+     membuka aplikasi agent, memvalidasi allowlist host,
+     kode terisi otomatis, koneksi langsung dijalin, dan
+     auto-return sekali pakai kembali ke dasbor bila izin dasar lengkap
+4. Dari aplikasi agent, tombol "Buka Dasbor GoSosmed" membuka TWA
+   (id.bamsbung.app) atau Chrome Custom Tabs tanpa WebView di proses agent.
 
 CARA CADANGAN (HP lain dari browser):
-- Ketik kode 8 karakter di aplikasi agent.
+- Pindai QR atau ketik kode 8 karakter di aplikasi agent.
   URL server sudah terisi otomatis
   (host diisi lewat konfigurasi, bukan di-hardcode).
 
@@ -107,9 +111,16 @@ HP (agent APK)                          Server (GoSosmed agenthub)
   **reconnect otomatis** — tanpa memasang ulang tiap kali.
 - HP bisa dicabut kapan saja dari dasbor ("Cabut device"): koneksi langsung
   diputus dan kode lama tidak bisa dipakai lagi.
-- Kode yang salah/kedaluwarsa **tidak** di-retry terus-menerus oleh agent —
-  aplikasi berhenti dan menunggu kode baru. Ini mencegah pencurian kode lewat
-  brute force (server juga membatasi percobaan gagal per IP).
+- **Validasi tautan pairing ketat (`PairingLinkParser.kt`)** — tautan
+  `https://pair.bamsbung.id/pair-agent`, `https://dev-pair.bamsbung.id/pair-agent`,
+  dan `gososmed://pair` hanya menerima kode alfanumerik 6–16 karakter,
+  host WebSocket dalam allowlist (`api.bamsbung.id` / `dev-api.bamsbung.id`)
+  dengan path `/v1/agent/ws`, dan enum `return_to` statis (`byod`/`devices`/`none`)
+  untuk mencegah hijack server WS maupun Open Redirect.
+- **Kode yang salah/kedaluwarsa tidak di-retry terus-menerus** oleh agent —
+  aplikasi berhenti dan menunggu kode baru. Saat `env` dikirim eksplisit
+  melalui tautan pairing, fallback lintas lingkungan (`prod` ↔ `dev`)
+  dimatikan agar lingkungan tidak pernah tercampur.
 
 ## Prinsip desain (mengapa aman untuk BYOD)
 

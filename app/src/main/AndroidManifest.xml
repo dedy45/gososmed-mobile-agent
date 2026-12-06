@@ -85,6 +85,12 @@
         <package android:name="com.xiaomi.scanner" />
         <package android:name="com.google.ar.lens" />
         <package android:name="com.google.android.googlequicksearchbox" />
+        <!-- Deteksi GoSosmed TWA Client (prod & dev) dan Chrome Custom Tabs -->
+        <package android:name="${prodTwaPackage}" />
+        <package android:name="${devTwaPackage}" />
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="googleapp" />
@@ -235,6 +241,26 @@
                 <data
                     android:scheme="gososmed"
                     android:host="pair" />
+            </intent-filter>
+            <!-- Opsi C Android App Links: dua intent-filter terpisah agar kegagalan
+                 verifikasi satu host pada Android 8-11 tidak membatalkan host lain. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="${prodPairHost}"
+                    android:pathPrefix="/pair-agent" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="${devPairHost}"
+                    android:pathPrefix="/pair-agent" />
             </intent-filter>
         </activity>
 

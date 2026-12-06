@@ -221,7 +221,8 @@ class ProtocolV2Test {
             "eraseText",
             "scanMedia",
             "addMedia",
-            "waitForSettle"
+            "waitForSettle",
+            "setDisplayPower"
         )
 
         for (cmd in expectedCommands) {

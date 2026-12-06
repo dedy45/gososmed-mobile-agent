@@ -96,10 +96,14 @@ object AdbPairingController {
     }
 
     private fun bindShellStateCallback(instance: AdbLocalShell, app: Context) {
+        val wasConnected = java.util.concurrent.atomic.AtomicBoolean(false)
         instance.onStateChanged = {
-            if (instance.status().connected) {
+            val nowConnected = instance.status().connected
+            if (nowConnected && wasConnected.compareAndSet(false, true)) {
                 reconnectAttemptCount.set(0)
                 lockProcessPrivileged(app)
+            } else if (!nowConnected) {
+                wasConnected.set(false)
             }
             notifyStateChanged()
         }
@@ -229,6 +233,9 @@ object AdbPairingController {
                 instance.exec("cmd appops set $pkg MANAGE_EXTERNAL_STORAGE allow")
                 instance.exec("settings put global settings_enable_monitor_phantom_procs false")
                 instance.exec("settings put secure accessibility_enabled 1")
+                // Daftarkan GoSosmed Unicode IME (hanya enable agar siap dipakai on-demand,
+                // TANPA mengubah keyboard default pengguna supaya pengetikan manual tetap normal).
+                instance.exec("ime enable ${com.gososmed.agent.input.GoSosmedInputMethodService.IME_ID}")
                 Log.i(TAG, "lockProcessPrivileged sukses untuk $pkg")
             } catch (t: Throwable) {
                 Log.w(TAG, "lockProcessPrivileged gagal: ${t.message}")
@@ -242,6 +249,7 @@ object AdbPairingController {
      * Idempoten: bila sudah tersambung atau sedang mencoba menyambung, tidak membuat tugas ganda.
      */
     fun maybeAutoReconnect(discoveryTimeoutMs: Long = 3500L): Boolean {
+        if (AdbPairingService.isRunning()) return false
         val ctx = appContext ?: return false
         val instance = ensureShell(ctx) ?: return false
         val st = instance.status()
@@ -286,10 +294,17 @@ object AdbPairingController {
      */
     fun forget() {
         val ctx = appContext ?: return
-        shell?.disconnectNow()
-        AdbKeyStore.clear(ctx)
-        rememberPaired(ctx, false)
-        shell?.markPaired(false)
+        synchronized(lock) {
+            shell?.shutdown()
+            shell = null
+            PrivilegedShellHolder.reset()
+            AdbKeyStore.clear(ctx)
+            rememberPaired(ctx, false)
+            try {
+                prefs(ctx).edit().remove("cached_adb_port").apply()
+            } catch (_: Throwable) {}
+        }
+        notifyStateChanged()
     }
 
     /** Status untuk `capabilities` dan UI. Tidak pernah melempar. */

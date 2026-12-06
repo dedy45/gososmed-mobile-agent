@@ -1,17 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- P0-3 (Plan 07): default KETAT — semua trafik cleartext ditolak di build
-     release. Produksi memakai wss://api.bamsbung.id (TLS lewat Cloudflare
-     Tunnel). Tidak ada pengecualian domain di build release. -->
+     release. Seluruh host produksi/VPS memakai TLS (wss:// / https://)
+     dengan sertifikat CA sistem (Cloudflare, Let's Encrypt, dst.) tanpa
+     hardcode domain tertentu. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <domain-config>
-        <domain includeSubdomains="true">bamsbung.id</domain>
-        <trust-anchors>
-            <certificates src="system" />
-        </trust-anchors>
-    </domain-config>
 </network-security-config>

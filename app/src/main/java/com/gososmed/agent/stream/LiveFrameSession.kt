@@ -167,13 +167,13 @@ class LiveFrameSession(
                             continue
                         }
 
-                        val (seq, binMsgId, meta) = synchronized(lock) {
+                        val packet = synchronized(lock) {
                             if (!isActive || activeConfig?.sessionId != config.sessionId) {
                                 return@launch
                             }
                             if (!flow.canSend()) {
                                 flow.onFrameDropped()
-                                return@launch
+                                return@synchronized null
                             }
                             currentFrameSeq++
                             val nextSeq = currentFrameSeq
@@ -189,6 +189,8 @@ class LiveFrameSession(
                             )
                             Triple(nextSeq, nextBinMsgId, frameMeta)
                         }
+                        if (packet == null) continue
+                        val (seq, binMsgId, meta) = packet
 
                         flow.onMetaSent()
                         frameSender.sendFrame(meta, bytes)
@@ -198,6 +200,13 @@ class LiveFrameSession(
                     // Normal coroutine cancellation
                 } catch (t: Throwable) {
                     // Guard against loop crashes
+                } finally {
+                    synchronized(lock) {
+                        if (activeConfig?.sessionId == config.sessionId) {
+                            activeConfig = null
+                            loopJob = null
+                        }
+                    }
                 }
             }
         }

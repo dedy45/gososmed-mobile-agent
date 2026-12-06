@@ -25,7 +25,7 @@
     <!-- Header & Banner -->
     <string name="byod_workflow_header">BYOD WORKFLOW</string>
     <string name="checking_status">● CHECKING…</string>
-    <string name="workflow_concept_note">A concept diagram of the workflow, not a dashboard screenshot.</string>
+    <string name="workflow_concept_note">BYOD Local Device Bridge • Apache-2.0 Open Source</string>
 
     <!-- Home Tab -->
     <string name="this_device_label">This Device</string>
@@ -131,4 +131,35 @@
     <string name="debug_mode_title">Debug Mode</string>
     <string name="btn_recheck">Recheck</string>
     <string name="btn_copy_report">Copy Report</string>
+
+    <!-- Global Dim, Virtual Keyboard, and Localized Status -->
+    <string name="global_dim_title">Automation Screen Dimming</string>
+    <string name="global_dim_desc">Locks Android system brightness to 1% globally during automation to keep the phone cool (default: off).</string>
+    <string name="ime_title">Virtual Keyboard (Unicode IME)</string>
+    <string name="ime_desc">Optional. Assists Unicode/emoji typing in custom editors or web control without replacing your primary phone keyboard.</string>
+    <string name="btn_ime_settings">Keyboard Settings</string>
+    <string name="status_active_short">ACTIVE ✓</string>
+    <string name="status_inactive_short">INACTIVE</string>
+    <string name="status_not_yet_short">NOT SET</string>
+    <string name="status_adb_connected_short">CONNECTED ✓</string>
+    <string name="status_adb_disconnected_short">DISCONNECTED</string>
+    <string name="status_adb_unpaired_short">NOT PAIRED</string>
+    <string name="pin_hint_off">⚠️ PIN off: anyone on this Wi-Fi can control this phone without a PIN.</string>
+    <string name="update_dialog_title">GoSosmed Version &amp; Updates</string>
+    <string name="update_installed_format">Installed Version: v%1$s (%2$d)</string>
+    <string name="update_status_available">Status: Update Available v%1$s ✨</string>
+    <string name="update_status_latest">Status: App Is Up To Date ✓</string>
+    <string name="update_status_unchecked">Status: Not Checked Yet</string>
+    <string name="ime_enabled_toast">Virtual Keyboard enabled ✓ (your default keyboard stays active)</string>
+    <string name="ime_disabled_toast">Virtual Keyboard disabled</string>
+    <string name="ime_manual_toast">Wireless ADB is offline — toggle in Android Keyboard Settings</string>
+    <string name="remote_disabled_toast">Remote Controller disabled</string>
+    <string name="remote_need_a11y_toast">Enable Accessibility (Step 1) first!</string>
+    <string name="global_dim_need_adb_toast">Wireless ADB is offline — global dimming requires ADB access</string>
+    <string name="btn_open_dashboard">Open GoSosmed Dashboard</string>
+    <string name="dashboard_open_failed_toast">Unable to open browser for GoSosmed Dashboard</string>
+    <string name="pair_link_rejected_toast">Pairing link rejected for security: %1$s</string>
+    <string name="pair_link_lan_confirm_title">Confirm Local LAN Server (Debug)</string>
+    <string name="pair_link_lan_confirm_msg">Pairing link targets a local LAN server:\n%1$s\n\nContinue pairing code %2$s?</string>
+    <string name="pair_auto_return_toast">Paired! Returning to GoSosmed Dashboard…</string>
 </resources>

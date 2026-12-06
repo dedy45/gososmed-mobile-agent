@@ -105,7 +105,7 @@ Response (APK → Server):
 | `adbPair` | `host?`, `port?`, `code?` | `{ "ok", "paired", "adb_connected", "adb_port", "reason?" }` |
 | `shell` | `command`, `timeoutMs?` | `{ "ok", "exit_code", "stdout", "stderr", "transport", "reason?" }` |
 | `stageMedia` | `url`, `filename?`, `sha256?`, `bytes?` | `{ "ok", "result": { "path", "uri", "bytes", "sha256" } }` |
-| `cleanupMedia` | — | Menghapus file staging berawalan `gosmed_*`, `reel_*`, `staged_*` |
+| `cleanupMedia` | — | Fail-closed: menghapus file staging berawalan `gosmed_*`, `gososmed_*`, `reel_*`, `staged_*`, `post_*` (termasuk `.trashed-*`/`.pending-*` & `DCIM/GoSosmed`); `ok: false` bila `remaining_count > 0`, selalu menyertakan `result` lengkap (`remaining_count`, `remaining_files`, `shell_available`, `shell_error`, `errors`). |
 | `scanMedia` / `addMedia` | `path`, `timeout_ms?` | `{ "ok", "path", "uri" }` |
 | `setClipboard` | `text` | `{ "ok": true, "length": N }` |
 | `startLocalServer` | — | `{ "url": "http://<ip>:8765" }` |
@@ -307,8 +307,8 @@ Response gagal (`ok: false`):
 | `cancelAction` | `target_request_id` | `{ "cancelled": true \| false }` | Membatalkan aksi v2 yang sedang berjalan di `CommandCancellationRegistry` |
 | `startDebugFrames` | `fps?`, `format?`, `quality?`, `scale?` | `{ "status": "started", "queue_stats" }` | Memulai sesi frame debug antrean terbatas |
 | `stopDebugFrames` | — | `{ "status": "stopped", "queue_stats" }` | Menghentikan sesi frame debug |
-| `setDisplayPower` | `on` | `{ "display_power": true \| false }` | Mengontrol daya layar headless melalui `DisplayPowerManager` (didukung di v1 & v2) |
-| `setClipboard`, `copyText`, `pasteText`, `eraseText`, `scanMedia`, `addMedia`, `waitForSettle` | Mengikuti argumen v1 | Mengikuti respon v1 | Terdaftar pada `ProtocolV2.Commands.ALL`; saat ini dieksekusi melalui jalur Protocol v1 (§3.2–§3.3) |
+| `setDisplayPower` | `on` | `{ "display_power": true \| false }` | Mengontrol daya layar headless melalui `DisplayPowerManager` (terdaftar di `ProtocolV2.Commands.ALL` dan didukung di v1 & v2) |
+| `setClipboard`, `copyText`, `pasteText`, `eraseText`, `scanMedia`, `addMedia`, `waitForSettle` | Mengikuti argumen v1 (`node_id?`, `text`, `characters`, `path`, `timeout_ms?`, `settle_ms?`) | Envelope Protocol v2 kanonik (`ok`, `reason_code?`, `result`, `timing`) | Terhubung penuh di `executeV2Internal` (Protocol v2) maupun jalur Protocol v1 (§3.2–§3.3) |
 
 ### 6.3 Daftar 19 Canonical Reason Codes (`ProtocolV2.ReasonCodes.ALL`)
 

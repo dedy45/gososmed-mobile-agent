@@ -50,12 +50,14 @@ class AgentForegroundService : Service() {
 
     companion object {
         private const val TAG = "GoAgent"
-        private const val CHANNEL_ID = "agent"
+        private const val LEGACY_CHANNEL_ID = "agent"
+        private const val CHANNEL_ID = "agent_status_v2"
         private const val NOTIF_ID = 1
 
         const val ACTION_SET_PAIRING = "com.gososmed.agent.SET_PAIRING"
         const val EXTRA_WS_URL = "ws_url"
         const val EXTRA_PAIRING_CODE = "pairing_code"
+        const val EXTRA_ALLOW_ENV_FALLBACK = "allow_env_fallback"
         const val ACTION_STOP_WS = "com.gososmed.agent.STOP_WS"
 
         // Broadcast status agar MainActivity (yang mungkin sudah mati) bisa
@@ -63,9 +65,14 @@ class AgentForegroundService : Service() {
         const val ACTION_STATUS = "com.gososmed.agent.STATUS"
         const val EXTRA_STATUS = "status"
         const val EXTRA_REJECTED = "rejected"
+        const val EXTRA_PAIRED_CODE = "paired_code"
 
         @Volatile
         var instance: AgentForegroundService? = null
+            private set
+
+        @Volatile
+        var lastPairedCode: String = ""
             private set
 
         fun commandIntent(context: Context, cmd: String, text: String? = null): Intent {
@@ -76,8 +83,12 @@ class AgentForegroundService : Service() {
         }
 
         internal fun canAccessCredentialStorage(userUnlocked: Boolean): Boolean = userUnlocked
+
+        internal fun shouldPostNotification(previousKey: String?, nextKey: String): Boolean =
+            previousKey != nextKey
     }
 
+    @Volatile
     private var ws: AgentWsClient? = null
 
     // v0.9.11 — ANTI-DOZE: CPU dan Wi-Fi lock untuk menjaga koneksi WS + ADB
@@ -95,6 +106,8 @@ class AgentForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     @Volatile
     private var lastWsStatus: String = ""
+    @Volatile
+    private var lastNotificationKey: String? = null
     private var watchdogExecutor: ScheduledExecutorService? = null
     private var unlockReceiverRegistered = false
     private val adbStateListener: () -> Unit = { updateNotification() }
@@ -123,18 +136,24 @@ class AgentForegroundService : Service() {
             acquireWakeLocks()
 
             val nm = getSystemService(NotificationManager::class.java)
+            try { nm?.deleteNotificationChannel(LEGACY_CHANNEL_ID) } catch (_: Throwable) {}
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Agent GoSosmed Service",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Status liveness otomasi Agent GoSosmed (A11y, Wireless ADB, Server)"
-                setShowBadge(true)
+                setShowBadge(false)
+                enableLights(false)
+                enableVibration(false)
+                setSound(null, null)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             nm?.createNotificationChannel(channel)
 
-            startForegroundCompat(buildNotification())
+            val (initialNotif, initialKey) = buildNotificationWithKey()
+            lastNotificationKey = initialKey
+            startForegroundCompat(initialNotif)
 
             if (canAccessCredentialStorage(BootReceiver.isUserUnlocked(this))) {
                 initCredentialBackedSubsystems()
@@ -169,6 +188,7 @@ class AgentForegroundService : Service() {
     private fun initCredentialBackedSubsystems() {
         try {
             AdbPairingController.bootstrap(this)
+            com.gososmed.agent.headless.DisplayPowerManager.ensureJarDeployed(this)
             startWsFromPrefs()
             startWatchdog()
         } catch (t: Throwable) {
@@ -204,7 +224,7 @@ class AgentForegroundService : Service() {
      * Membangun notifikasi persisten real-time yang menampilkan kondisi nyata
      * Aksesibilitas, Wireless ADB, dan koneksi server WebSocket.
      */
-    private fun buildNotification(hint: String? = null): Notification {
+    private fun buildNotificationWithKey(hint: String? = null): Pair<Notification, String> {
         val mainIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -230,11 +250,16 @@ class AgentForegroundService : Service() {
             else -> "ADB: BELUM DIPASANGKAN"
         }
 
-        val wsText = if (wsConnected) "WS: ONLINE ✓" else "WS: $lastWsStatus"
+        val effectiveWs = lastWsStatus.ifBlank { "BELUM TERHUBUNG" }
+        val wsText = if (wsConnected) "WS: ONLINE ✓" else "WS: $effectiveWs"
         val summary = "$a11yText • $adbText"
-        val detail = if (!hint.isNullOrEmpty()) "$summary\n$wsText\nStatus: $hint" else "$summary\n$wsText"
+        val detail = if (!hint.isNullOrEmpty() && hint != lastWsStatus) {
+            "$summary\n$wsText\nStatus: $hint"
+        } else {
+            "$summary\n$wsText"
+        }
 
-        return Notification.Builder(this, CHANNEL_ID)
+        val notif = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Agent GoSosmed • Server Mode")
             .setContentText(summary)
             .setStyle(Notification.BigTextStyle().bigText(detail))
@@ -243,12 +268,16 @@ class AgentForegroundService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
+        return notif to "$summary|$detail"
     }
 
     fun updateNotification(hint: String? = null) {
         try {
+            val (notif, key) = buildNotificationWithKey(hint)
+            if (!shouldPostNotification(lastNotificationKey, key)) return
+            lastNotificationKey = key
             val nm = getSystemService(NotificationManager::class.java)
-            nm?.notify(NOTIF_ID, buildNotification(hint))
+            nm?.notify(NOTIF_ID, notif)
         } catch (t: Throwable) {
             Log.w(TAG, "updateNotification gagal: ${t.message}")
         }
@@ -289,12 +318,16 @@ class AgentForegroundService : Service() {
                 intent?.action == ACTION_SET_PAIRING -> {
                     val url = intent.getStringExtra(EXTRA_WS_URL)?.trim().orEmpty()
                     val code = intent.getStringExtra(EXTRA_PAIRING_CODE)?.trim().orEmpty()
+                    val allowEnvFallback = intent.getBooleanExtra(EXTRA_ALLOW_ENV_FALLBACK, true)
                     if (url.isNotEmpty() && code.isNotEmpty()) {
+                        lastPairedCode = ""
+                        val env = if (url.contains("dev-api")) "dev" else "prod"
                         prefs().edit()
                             .putString("ws_url", url)
+                            .putString("ws_env", env)
                             .putString("pairing_code", code)
                             .apply()
-                        startWs(url, code)
+                        startWs(url, code, allowEnvFallback = allowEnvFallback)
                     }
                 }
                 intent?.action == ACTION_STOP_WS -> {
@@ -364,13 +397,14 @@ class AgentForegroundService : Service() {
                 Log.i(TAG, "ws status ($url): $status")
                 lastWsStatus = status
                 if (status.contains("paired")) {
+                    lastPairedCode = code
                     val env = if (url.contains("dev-api")) "dev" else "prod"
                     prefs().edit()
                         .putString("ws_url", url)
                         .putString("ws_env", env)
                         .apply()
                 }
-                broadcastStatus(status, rejected = false)
+                broadcastStatus(status, rejected = false, pairedCode = if (status.contains("paired")) code else "")
                 updateNotification(status)
             },
             onPairingRejected = { reason ->
@@ -387,9 +421,10 @@ class AgentForegroundService : Service() {
                         startWs(altUrl, code, allowEnvFallback = false)
                     }
                 } else {
-                    // M2: pairing ditolak di kedua server → hapus kode tersimpan
+                    // M2: pairing ditolak → hapus kode tersimpan
+                    lastPairedCode = ""
                     prefs().edit().remove("pairing_code").apply()
-                    broadcastStatus("pairing ditolak: $reason", rejected = true)
+                    broadcastStatus("pairing ditolak: $reason", rejected = true, pairedCode = "")
                 }
             }
         ).also { it.start() }
@@ -398,13 +433,17 @@ class AgentForegroundService : Service() {
     private fun stopWs() {
         ws?.destroy()
         ws = null
-        broadcastStatus("stopped", rejected = false)
+        lastPairedCode = ""
+        lastWsStatus = "stopped"
+        broadcastStatus("stopped", rejected = false, pairedCode = "")
+        updateNotification()
     }
 
-    private fun broadcastStatus(status: String, rejected: Boolean) {
+    private fun broadcastStatus(status: String, rejected: Boolean, pairedCode: String = "") {
         val i = Intent(ACTION_STATUS).setPackage(packageName)
             .putExtra(EXTRA_STATUS, status)
             .putExtra(EXTRA_REJECTED, rejected)
+            .putExtra(EXTRA_PAIRED_CODE, pairedCode)
         try {
             sendBroadcast(i)
         } catch (e: Exception) {

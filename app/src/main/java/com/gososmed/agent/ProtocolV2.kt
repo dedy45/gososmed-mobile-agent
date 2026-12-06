@@ -40,6 +40,7 @@ object ProtocolV2 {
         const val SCAN_MEDIA = "scanMedia"
         const val ADD_MEDIA = "addMedia"
         const val WAIT_FOR_SETTLE = "waitForSettle"
+        const val SET_DISPLAY_POWER = "setDisplayPower"
 
         val ALL: Set<String> = setOf(
             OBSERVE,
@@ -59,7 +60,8 @@ object ProtocolV2 {
             ERASE_TEXT,
             SCAN_MEDIA,
             ADD_MEDIA,
-            WAIT_FOR_SETTLE
+            WAIT_FOR_SETTLE,
+            SET_DISPLAY_POWER
         )
     }
 
@@ -276,7 +278,7 @@ object ProtocolV2 {
                 timing: Timing = Timing()
             ): Response {
                 val detail = JSONObject().apply {
-                    put("supported_versions", listOf(LEGACY_VERSION, CURRENT_VERSION))
+                    put("supported_versions", org.json.JSONArray(listOf(LEGACY_VERSION, CURRENT_VERSION)))
                     put("received_version", unsupportedVersion)
                 }
                 return Response(
@@ -294,7 +296,9 @@ object ProtocolV2 {
                 val version = json.optInt("protocol_version", CURRENT_VERSION)
                 val requestId = json.optString("request_id", "")
                 val ok = json.getBoolean("ok")
-                val reasonCode = if (json.has("reason_code")) json.getString("reason_code") else null
+                val reasonCode = if (json.has("reason_code") && !json.isNull("reason_code")) {
+                    json.getString("reason_code")
+                } else null
                 val retryable = json.optBoolean("retryable", false)
                 val result = json.optJSONObject("result") ?: JSONObject()
                 val timing = Timing.fromJson(json.optJSONObject("timing"))

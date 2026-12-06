@@ -175,12 +175,20 @@ class AgentWsClient(
     private val commandExecutionMutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
-        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.RESTRICTED_TLS))
+        .connectionSpecs(
+            if (BuildConfig.DEBUG) {
+                listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.RESTRICTED_TLS, ConnectionSpec.CLEARTEXT)
+            } else {
+                listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.RESTRICTED_TLS)
+            }
+        )
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS) // no read timeout on WS
         .pingInterval(PING_INTERVAL_MS, TimeUnit.MILLISECONDS) // M3: transport keepalive
         .build()
+    @Volatile
     private var ws: WebSocket? = null
+    private val connectLock = Any()
     private var reconnectJob: Job? = null
     private var heartbeatJob: Job? = null
     val liveFrameSession: LiveFrameSession by lazy {
@@ -240,26 +248,32 @@ class AgentWsClient(
     private val pending = PendingCallbackStore()
 
     fun start() {
-        if (connected || connecting) return
-        closed = false
-        rejected = false
+        synchronized(connectLock) {
+            if (connected || connecting) return
+            closed = false
+            rejected = false
+        }
         connect()
         registerNetwork()
     }
 
     fun stop() {
-        closed = true
-        rejected = false
-        connecting = false
-        connected = false
+        val oldWs: WebSocket?
+        synchronized(connectLock) {
+            closed = true
+            rejected = false
+            connecting = false
+            connected = false
+            oldWs = ws
+            ws = null
+        }
         unregisterNetwork()
         stopDebugStreaming()
         AgentCommand.debugFrameQueue.clear()
         pending.clear()
         reconnectJob?.cancel()
         heartbeatJob?.cancel()
-        ws?.close(1000, "client stop")
-        ws = null
+        oldWs?.close(1000, "client stop")
         if (instance === this) instance = null
     }
 
@@ -286,17 +300,22 @@ class AgentWsClient(
     }
 
     private fun connect() {
-        if (closed || rejected || connecting || connected) return
-        connecting = true
+        synchronized(connectLock) {
+            if (closed || rejected || connecting || connected) return
+            connecting = true
+        }
         val request = Request.Builder().url(url).build()
         onStatus("connecting…")
-        ws = http.newWebSocket(request, object : WebSocketListener() {
+        val socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                connecting = false
-                connected = true
-                // BUGFIX flap: batalkan reconnect-loop begitu koneksi sukses,
-                // kalau tidak loop tetap membuka socket baru tiap backoff →
-                // dua koneksi → server tendang yang lama → register/putus terus.
+                synchronized(connectLock) {
+                    if (webSocket !== ws || closed || rejected) {
+                        webSocket.close(1000, "stale")
+                        return
+                    }
+                    connecting = false
+                    connected = true
+                }
                 reconnectJob?.cancel()
                 reconnectJob = null
                 onStatus("connected")
@@ -307,6 +326,7 @@ class AgentWsClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== ws || closed) return
                 try {
                     val obj = JSONObject(text)
                     // M2: server membalas hello register dengan register_ack.
@@ -383,6 +403,7 @@ class AgentWsClient(
                                 if (completed == null) {
                                     Log.w(TAG, "V2 command $cmdName timed out after 60s")
                                     if (reqId.isNotEmpty()) {
+                                        CommandCancellationRegistry.cancel(reqId)
                                         val errResp = ProtocolV2.Response.error(
                                             requestId = reqId,
                                             reasonCode = ProtocolV2.ReasonCodes.TIMEOUT,
@@ -396,6 +417,17 @@ class AgentWsClient(
                                 }
                             } catch (e: Exception) {
                                 Log.w(TAG, "cmd exec (v2) error", e)
+                                if (reqId.isNotEmpty()) {
+                                    val errResp = ProtocolV2.Response.error(
+                                        requestId = reqId,
+                                        reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                                        result = JSONObject().apply {
+                                            put("cmd", cmdName)
+                                            put("error", e.message ?: e.javaClass.simpleName)
+                                        }
+                                    ).toJson()
+                                    webSocket.send(errResp.toString())
+                                }
                             }
                         }
                         return
@@ -410,6 +442,11 @@ class AgentWsClient(
                                     webSocket.send(resp.toString())
                                 } catch (e: Exception) {
                                     Log.w(TAG, "concurrent cmd exec error", e)
+                                    val errResp = JSONObject()
+                                        .put("id", obj.optLong("id", -1L))
+                                        .put("ok", false)
+                                        .put("error", e.message ?: e.javaClass.simpleName)
+                                    webSocket.send(errResp.toString())
                                 }
                                 return@launch
                             }
@@ -428,6 +465,11 @@ class AgentWsClient(
                                         webSocket.send(resp.toString())
                                     } catch (e: Exception) {
                                         Log.w(TAG, "cmd exec error", e)
+                                        val errResp = JSONObject()
+                                            .put("id", obj.optLong("id", -1L))
+                                            .put("ok", false)
+                                            .put("error", e.message ?: e.javaClass.simpleName)
+                                        webSocket.send(errResp.toString())
                                     }
                                 }
                                 true
@@ -455,33 +497,53 @@ class AgentWsClient(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== ws) {
+                    webSocket.close(code, reason)
+                    return
+                }
                 stopDebugStreaming()
                 webSocket.close(code, reason)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                synchronized(connectLock) {
+                    if (webSocket !== ws) return
+                    connecting = false
+                    connected = false
+                    ws = null
+                }
                 Log.w(TAG, "ws failure: ${t.message}")
                 stopDebugStreaming()
                 AgentCommand.debugFrameQueue.clear()
                 pending.clear()
-                connecting = false
-                connected = false
                 onStatus("disconnected (${t.message ?: "?"})")
                 AgentLog.event("koneksi gagal: ${t.message ?: "?"}")
                 scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                synchronized(connectLock) {
+                    if (webSocket !== ws) return
+                    connecting = false
+                    connected = false
+                    ws = null
+                }
                 stopDebugStreaming()
                 AgentCommand.debugFrameQueue.clear()
                 pending.clear()
-                connecting = false
-                connected = false
                 onStatus("closed")
                 AgentLog.event("koneksi ditutup")
                 scheduleReconnect()
             }
         })
+        synchronized(connectLock) {
+            if (closed || rejected) {
+                socket.close(1000, "closed")
+                connecting = false
+            } else {
+                ws = socket
+            }
+        }
     }
 
     private fun register(webSocket: WebSocket) {
@@ -638,14 +700,18 @@ class AgentWsClient(
      * saat terdeteksi dead-socket / TCP Half-Open.
      */
     fun forceReconnect() {
-        missedPongs = 0
-        awaitingHeartbeatPong = false
-        connected = false
-        connecting = false
+        val oldWs: WebSocket?
+        synchronized(connectLock) {
+            missedPongs = 0
+            awaitingHeartbeatPong = false
+            connected = false
+            connecting = false
+            oldWs = ws
+            ws = null
+        }
         try {
-            ws?.cancel()
+            oldWs?.cancel()
         } catch (_: Throwable) {}
-        ws = null
         scheduleReconnect()
     }
 
@@ -705,6 +771,7 @@ class AgentWsClient(
     // M3 (S3): reconnect segera saat koneksi jaringan kembali tersedia, alih-alih
     // menunggu backoff habis.
     private fun registerNetwork() {
+        unregisterNetwork()
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {

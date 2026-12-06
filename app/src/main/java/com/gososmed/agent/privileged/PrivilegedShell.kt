@@ -68,16 +68,65 @@ interface PrivilegedShell {
         /** Pola perintah berbahaya yang dapat merusak sistem atau menghapus seluruh partisi/data. */
         val BLOCKED_PATTERNS = listOf(
             Regex("""\bsys\.powerctl\b"""),
-            Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*\s+(/\s*$|/data|/system|/vendor|/product|/sdcard\s*$)""")
+            Regex("""\brm\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*r[a-zA-Z]*(?:\s+-[a-zA-Z]+)*\s+(/\s*$|/(?:data|system|vendor|product|sdcard)(?:\s*$|\s*[;&|]))""")
         )
+
+        private val SHELL_SEGMENT_SPLIT = Regex("""(?:\r?\n|&&|\|\||[;|`])|\$\(""")
+        private val SHELL_WRAPPER_KEYWORDS = setOf(
+            "for", "do", "if", "then", "elif", "else", "fi", "done",
+            "while", "until", "case", "esac", "in", "!",
+            "setsid", "nohup", "exec", "env", "toybox", "busybox", "command", "time"
+        )
+        private val SUBSHELL_C_REGEX = Regex("""\b(?:sh|ash|bash|mksh)\s+-[a-zA-Z]*c\s+(.+)""")
 
         @Deprecated("Gunakan BLOCKED_BINARIES dengan model denylist/blacklist")
         val ALLOWED_BINARIES = setOf(
             "am", "input", "monkey", "pm", "dumpsys", "wm", "settings", "cmd", "rm"
         )
 
+        private fun checkSegments(command: String, depth: Int): ShellResult? {
+            if (depth > 3) return null
+            for (pattern in BLOCKED_PATTERNS) {
+                if (pattern.containsMatchIn(command)) {
+                    return ShellResult(
+                        ok = false, exitCode = -1, stdout = "", stderr = "",
+                        failure = "blocked: pola perintah berbahaya terdeteksi",
+                    )
+                }
+            }
+            for (rawSegment in SHELL_SEGMENT_SPLIT.split(command)) {
+                val segment = rawSegment.trim().trimEnd(')')
+                if (segment.isEmpty()) continue
+                val tokens = segment.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+                var idx = 0
+                while (idx < tokens.size) {
+                    val tok = tokens[idx].trim('"', '\'')
+                    if (tok in SHELL_WRAPPER_KEYWORDS || Regex("""^[A-Za-z_][A-Za-z0-9_]*=.*""").matches(tok)) {
+                        idx++
+                        continue
+                    }
+                    break
+                }
+                if (idx >= tokens.size) continue
+                val binary = tokens[idx].trim('"', '\'').substringAfterLast('/')
+                if (binary in BLOCKED_BINARIES) {
+                    return ShellResult(
+                        ok = false, exitCode = -1, stdout = "", stderr = "",
+                        failure = "blocked: perintah '$binary' dilarang karena berisiko merusak sistem",
+                    )
+                }
+                val subMatch = SUBSHELL_C_REGEX.find(segment)
+                if (subMatch != null) {
+                    val inner = subMatch.groupValues[1].trim().removeSurrounding("\"").removeSurrounding("'")
+                    val nested = checkSegments(inner, depth + 1)
+                    if (nested != null) return nested
+                }
+            }
+            return null
+        }
+
         /**
-         * Memvalidasi apakah perintah aman dijalankan.
+         * Memvalidasi apakah perintah aman dijalankan di seluruh segmen pipeline/subshell.
          * Mengembalikan ShellResult dengan failure="blocked: ..." jika dilarang,
          * atau `null` jika perintah diizinkan untuk dieksekusi.
          */
@@ -89,22 +138,7 @@ interface PrivilegedShell {
                     failure = "command_empty",
                 )
             }
-            val binary = trimmed.substringBefore(' ').substringAfterLast('/')
-            if (binary in BLOCKED_BINARIES) {
-                return ShellResult(
-                    ok = false, exitCode = -1, stdout = "", stderr = "",
-                    failure = "blocked: perintah '$binary' dilarang karena berisiko merusak sistem",
-                )
-            }
-            for (pattern in BLOCKED_PATTERNS) {
-                if (pattern.containsMatchIn(trimmed)) {
-                    return ShellResult(
-                        ok = false, exitCode = -1, stdout = "", stderr = "",
-                        failure = "blocked: pola perintah berbahaya terdeteksi",
-                    )
-                }
-            }
-            return null
+            return checkSegments(trimmed, 0)
         }
     }
 }

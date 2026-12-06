@@ -100,7 +100,8 @@ object ActionableNodeRegistry {
         val cls = input.className
         return cls.contains("ImageView") ||
                 cls.contains("FrameLayout") ||
-                cls.contains("View") ||
+                cls == "android.view.View" ||
+                cls.endsWith(".View") ||
                 cls.contains("Media") ||
                 cls.contains("Item")
     }

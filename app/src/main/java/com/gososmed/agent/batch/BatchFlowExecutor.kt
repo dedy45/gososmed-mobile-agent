@@ -348,10 +348,15 @@ class DefaultBatchStepExecutor(
                                 }
                             } catch (_: Exception) {}
                         }
+                        if (targetX < 0 || targetY < 0) {
+                            return StepExecutionResult(
+                                ok = false,
+                                reasonCode = ProtocolV2.ReasonCodes.NO_NODE,
+                                failureMessage = "tap requires valid coordinates or resolvable selector",
+                                telemetry = telemetry
+                            )
+                        }
                     }
-
-                    if (targetX < 0) targetX = displayWidth / 2
-                    if (targetY < 0) targetY = displayHeight / 2
 
                     targetX = targetX.coerceIn(0, displayWidth - 1)
                     targetY = targetY.coerceIn(0, displayHeight - 1)
@@ -389,17 +394,17 @@ class DefaultBatchStepExecutor(
                     val text = step.params.optString("text", "")
                     val submit = step.params.optBoolean("submit", false)
                     val ok = svc.setText(text)
-                    val shell = PrivilegedShellHolder.get()
-                    if (submit) {
-                        if (shell.status().connected) {
-                            shell.exec("input keyevent 66", 1000L)
-                        }
-                    } else {
-                        if (shell.status().connected) {
-                            shell.exec("input keyevent 4", 1000L)
-                        }
-                    }
                     if (ok) {
+                        val shell = PrivilegedShellHolder.get()
+                        if (submit) {
+                            if (shell.status().connected) {
+                                shell.exec("input keyevent 66", 1000L)
+                            }
+                        } else {
+                            if (shell.status().connected) {
+                                shell.exec("input keyevent 4", 1000L)
+                            }
+                        }
                         StepExecutionResult(ok = true, telemetry = captureTelemetry() ?: telemetry)
                     } else {
                         StepExecutionResult(

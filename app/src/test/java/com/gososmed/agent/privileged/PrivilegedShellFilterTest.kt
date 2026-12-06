@@ -114,4 +114,41 @@ class PrivilegedShellFilterTest {
         assertNotNull(res)
         assertEquals("command_empty", res!!.failure)
     }
+
+    @Test
+    fun `multi-segment shell chains and subshell bypasses are blocked`() {
+        val bypasses = listOf(
+            "true; reboot",
+            "echo ok && su -c id",
+            "ls || poweroff",
+            "echo hi | halt",
+            "sh -c \"reboot\"",
+            "/system/bin/sh -c 'su -c id'",
+            "echo \$(poweroff)",
+            "toybox mkfs.ext4 /dev/block/sda1",
+            "setsid reboot",
+            "rm -r -f /sdcard",
+            "rm -f -r /data",
+            "ls\nreboot"
+        )
+        for (cmd in bypasses) {
+            val res = PrivilegedShell.validateCommand(cmd)
+            assertNotNull("Bypass payload '$cmd' must be blocked", res)
+            assertTrue("Failure must start with blocked: got ${res!!.failure}", res.failure!!.startsWith("blocked:"))
+        }
+    }
+
+    @Test
+    fun `legitimate multi-segment agent commands are permitted`() {
+        val legit = listOf(
+            "cp '/data/tmp/a' '/sdcard/b' && chmod 664 '/sdcard/b'",
+            "ime enable com.gososmed.agent/.input.GoSosmedInputMethodService",
+            "setsid sh -c \"app_process -Djava.class.path=/data/local/tmp/display_power.jar / com.gososmed.agent.headless.DisplayPower off </dev/null >/data/local/tmp/dp.log 2>&1 &\"",
+            "settings put secure enabled_accessibility_services 'a:b' && settings put secure accessibility_enabled 1"
+        )
+        for (cmd in legit) {
+            val res = PrivilegedShell.validateCommand(cmd)
+            assertNull("Legitimate command '$cmd' must be allowed (got ${res?.failure})", res)
+        }
+    }
 }

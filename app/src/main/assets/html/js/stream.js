@@ -250,7 +250,8 @@
    */
   function hevcCodecString(vps, sps) {
     try {
-      const rbsp = unescapeRbsp(sps.subarray(2));
+      const useVps = Boolean(vps && vps.length > 16);
+      const rbsp = unescapeRbsp((useVps ? vps : sps).subarray(2));
       let bitPos = 0;
       const bit = () => {
         const v = (rbsp[bitPos >> 3] >> (7 - (bitPos & 7))) & 1;
@@ -258,9 +259,14 @@
         return v;
       };
       const bits = (n) => { let v = 0; for (let i = 0; i < n; i++) v = (v << 1) | bit(); return v; };
-      bits(4); bits(1); bits(1); bits(6);          // sps_video_parameter_set_id..max_sub_layers
-      const maxSub = bits(3);
-      bits(1); bits(16);                            // temporal_id_nesting + reserved 0xffff
+      if (useVps) {
+        bits(4); bits(1); bits(1); bits(6);
+        bits(3);
+        bits(1); bits(16);
+      } else {
+        // H.265 SPS header: sps_video_parameter_set_id(4) + sps_max_sub_layers_minus1(3) + sps_temporal_id_nesting_flag(1)
+        bits(4); bits(3); bits(1);
+      }
       const space = bits(2), tier = bit(), profile = bits(5);
       const compat = [bits(8), bits(8), bits(8), bits(8)];
       const cons = [];
@@ -455,13 +461,14 @@
       if (sps && pps) {
         const w = (P.w > 0 ? P.w : 720);
         const h = (P.h > 0 ? P.h : 1600);
-        const cfg = new Uint8Array(5 + 4 + sps.length + 4 + pps.length);
+        const cfg = new Uint8Array(6 + 4 + sps.length + 4 + pps.length);
         cfg[0] = 3;
         cfg[1] = (w >> 8) & 0xFF;
         cfg[2] = w & 0xFF;
         cfg[3] = (h >> 8) & 0xFF;
         cfg[4] = h & 0xFF;
-        let off = 5;
+        cfg[5] = 1; // codecId = 1 (AVC)
+        let off = 6;
         cfg.set([0, 0, 0, 1], off); off += 4;
         cfg.set(sps, off); off += sps.length;
         cfg.set([0, 0, 0, 1], off); off += 4;
@@ -756,6 +763,7 @@
     get cv() { return cv; },
     get hasWebCodecs() { return hasWebCodecs; },
     reset() {
+      lastRequestedCodec = null;
       showMode(null);
       if (WC.dec) {
         try { WC.dec.close(); } catch (_) {}

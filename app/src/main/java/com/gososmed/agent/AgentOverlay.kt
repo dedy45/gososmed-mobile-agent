@@ -149,7 +149,9 @@ object AgentOverlay {
             } catch (e: Exception) {
                 Log.w(TAG, "overlay gagal dilepas: ${e.message}")
             }
-            view = null
+            if (view === v) {
+                view = null
+            }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) detach.run() else main.post(detach)
     }

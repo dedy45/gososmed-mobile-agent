@@ -139,6 +139,7 @@ object AdbPortResolver {
 
             while (System.currentTimeMillis() < deadline) {
                 try {
+                    inPacket.length = buffer.size
                     socket.receive(inPacket)
                     val port = extractPortFromMdnsPayload(inPacket.data, inPacket.length)
                     if (port != null && port in 1024..65535) {
@@ -171,6 +172,14 @@ object AdbPortResolver {
     fun discoverViaNsd(context: Context?, timeoutMs: Long = 1500L): Int? {
         val ctx = context?.applicationContext ?: return null
         val nsd = ctx.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null
+        var multicastLock: WifiManager.MulticastLock? = null
+        try {
+            val wm = ctx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            multicastLock = wm?.createMulticastLock("gososmed-adb-nsd")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Throwable) {}
         val resolvedPort = AtomicInteger(-1)
         val latch = CountDownLatch(1)
         val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
@@ -255,6 +264,7 @@ object AdbPortResolver {
         } finally {
             synchronized(resolveLock) { running = false }
             try { nsd.stopServiceDiscovery(discoveryListener) } catch (_: Throwable) {}
+            try { if (multicastLock?.isHeld == true) multicastLock.release() } catch (_: Throwable) {}
         }
 
         val port = resolvedPort.get()

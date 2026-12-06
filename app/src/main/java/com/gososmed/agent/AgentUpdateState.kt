@@ -29,7 +29,7 @@ object AgentUpdateState {
      *  3. Bila keduanya prerelease: bandingkan token suffix (dev.2 > dev.1).
      */
     fun compareVersions(a: String, b: String): Int {
-        fun clean(v: String) = v.trim().removePrefix("v")
+        fun clean(v: String) = v.trim().removePrefix("v").substringBefore("+")
         val ca = clean(a)
         val cb = clean(b)
 
@@ -59,8 +59,8 @@ object AgentUpdateState {
         for (i in 0 until maxOf(toksA.size, toksB.size)) {
             val tA = toksA.getOrElse(i) { "" }
             val tB = toksB.getOrElse(i) { "" }
-            val numA = tA.filter { it.isDigit() }.toIntOrNull()
-            val numB = tB.filter { it.isDigit() }.toIntOrNull()
+            val numA = if (tA.isNotEmpty() && tA.all { it.isDigit() }) tA.toIntOrNull() else null
+            val numB = if (tB.isNotEmpty() && tB.all { it.isDigit() }) tB.toIntOrNull() else null
             if (numA != null && numB != null && numA != numB) {
                 return numA - numB
             }
