@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 67 = 1.2.23-dev.4 (DEV) — On-demand power leases, honest diagnostics (:8765 & Anti-Deteksi), and honest RAM/thermal telemetry.
-        versionCode = 67
-        versionName = "1.2.23-dev.4"
+        // versionCode 68 = 1.2.23-dev.5 (DEV) — Startup GitHub update auto-sync, Setup update card, release selection fix, and remove Mode Debug hijack from version badge.
+        versionCode = 68
+        versionName = "1.2.23-dev.5"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.

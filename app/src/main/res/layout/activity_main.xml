@@ -68,13 +68,15 @@
             android:paddingVertical="4dp"
             android:text="🌙"
             android:textSize="11sp" />
-        <!-- Badge Versi -->
+        <!-- Badge Versi (ketuk untuk Cek Update) -->
         <TextView
             android:id="@+id/versionTv"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_step_badge"
+            android:clickable="true"
+            android:focusable="true"
             android:fontFamily="monospace"
             android:paddingHorizontal="8dp"
             android:paddingVertical="4dp"
@@ -1198,6 +1200,57 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:text="@string/btn_ime_settings" />
+                </LinearLayout>
+
+                <!-- Pembaruan Aplikasi (Sinkronisasi GitHub Releases) -->
+                <LinearLayout
+                    android:id="@+id/cardUpdate"
+                    style="@style/GosoCard"
+                    android:layout_marginTop="10dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/update_title"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        style="@style/GosoHint"
+                        android:layout_marginTop="2dp"
+                        android:text="@string/update_desc" />
+
+                    <TextView
+                        android:id="@+id/tvUpdateStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:fontFamily="monospace"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnCheckUpdate"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/btn_check_update" />
+
+                        <Button
+                            android:id="@+id/btnDownloadUpdate"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:text="@string/btn_download_update"
+                            android:visibility="gone" />
+                    </LinearLayout>
                 </LinearLayout>
 
 

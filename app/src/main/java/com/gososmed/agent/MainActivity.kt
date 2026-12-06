@@ -122,6 +122,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvTelemetryNetwork: TextView
     private lateinit var btnEchoTest: Button
     private lateinit var btnScanQr: Button
+    private lateinit var tvUpdateStatus: TextView
+    private lateinit var btnCheckUpdate: Button
+    private lateinit var btnDownloadUpdate: Button
+    private val updateCheckInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Health check (tab Diagnostik)
     private lateinit var tvHealthSummary: TextView
@@ -451,6 +455,13 @@ class MainActivity : AppCompatActivity() {
         serverStatusTv = findViewById(R.id.serverStatusTv)
         serverInfoTv = findViewById(R.id.serverInfoTv)
 
+        // Update Card (Setup tab)
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        btnDownloadUpdate = findViewById(R.id.btnDownloadUpdate)
+        btnCheckUpdate.setOnClickListener { checkUpdateNow(silent = false) }
+        btnDownloadUpdate.setOnClickListener { openApkDownload() }
+
         // Remote Controller
         switchRemoteController = findViewById(R.id.switchRemoteController)
         tvRemoteSubtitle = findViewById(R.id.tvRemoteSubtitle)
@@ -477,12 +488,21 @@ class MainActivity : AppCompatActivity() {
         // so the LAN viewer is never reachable while the app merely sits open.
         setupOemCard()
         refreshUpdateState()
+        checkUpdateNow(silent = true)
 
         setupTabs()
 
         versionTv.text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-        // Mode debug: tap 7× pada versi (pola developer options); tahan lama untuk cek update.
+        // Ketuk badge versi -> langsung cek/tampilkan status update (tidak pernah memicu Mode Debug).
         versionTv.setOnClickListener {
+            showVersionUpdateDialog()
+        }
+        versionTv.setOnLongClickListener {
+            checkUpdateNow(silent = false)
+            true
+        }
+        // Pintu pengembang tersembunyi dipindah ke info perangkat (7x tap) agar badge versi tidak rancu.
+        deviceInfoTv.setOnClickListener {
             versionTapCount++
             if (versionTapCount >= 7) {
                 debugSection.visibility =
@@ -494,10 +514,6 @@ class MainActivity : AppCompatActivity() {
             } else if (versionTapCount >= 4) {
                 toast("${7 - versionTapCount}x -> ${getString(R.string.debug_mode_title)}")
             }
-        }
-        versionTv.setOnLongClickListener {
-            showVersionUpdateDialog()
-            true
         }
 
         pairTv.text = getString(R.string.device_id_format, deviceId)
@@ -581,7 +597,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle(R.string.update_dialog_title)
             .setMessage(msg)
             .setPositiveButton(R.string.btn_check_update) { _, _ ->
-                checkUpdateNow()
+                checkUpdateNow(silent = false)
             }
             .setNegativeButton(R.string.btn_close, null)
 
@@ -595,115 +611,135 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshUpdateState() {
         val current = BuildConfig.VERSION_NAME
+        val latest = AgentUpdateState.latestVersion
         val hasUpdate = AgentUpdateState.isNewer(current)
         versionTv.text = if (hasUpdate) {
             "v$current (Update ✨)"
         } else {
             "v$current (${BuildConfig.VERSION_CODE})"
         }
+        if (::tvUpdateStatus.isInitialized) {
+            val includePre = AgentUpdateState.shouldIncludePrereleases(
+                currentVersion = current,
+                isDebugBuild = BuildConfig.DEBUG,
+                wsUrl = loadWsUrl(),
+                wsEnv = prefs().getString("ws_env", "").orEmpty()
+            )
+            val channelText = getString(if (includePre) R.string.update_channel_dev else R.string.update_channel_stable)
+            val syncLine = when {
+                updateCheckInFlight.get() -> getString(R.string.update_checking)
+                hasUpdate -> getString(R.string.update_status_available, latest)
+                latest.isNotEmpty() -> "${getString(R.string.update_status_latest)} (GitHub: v$latest)"
+                AgentUpdateState.lastError.isNotEmpty() -> "Status: Gagal sinkron (${AgentUpdateState.lastError})"
+                else -> getString(R.string.update_status_unchecked)
+            }
+            tvUpdateStatus.text = "Versi: v$current (${BuildConfig.VERSION_CODE}) • $channelText\n$syncLine"
+            btnDownloadUpdate.visibility = if (hasUpdate && AgentUpdateState.apkUrl.isNotEmpty()) View.VISIBLE else View.GONE
+        }
     }
 
-    private fun checkUpdateNow() {
-        toast("Memeriksa pembaruan...")
+    private fun checkUpdateNow(silent: Boolean = false) {
+        if (!updateCheckInFlight.compareAndSet(false, true)) {
+            if (!silent) toast(getString(R.string.update_checking))
+            return
+        }
+        if (::btnCheckUpdate.isInitialized) {
+            btnCheckUpdate.isEnabled = false
+        }
+        refreshUpdateState()
+        if (!silent) {
+            toast(getString(R.string.update_checking))
+        }
         Thread {
             try {
                 val userAgent = "GoSosmedAgent/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
-                val releasesUrl = "https://api.github.com/repos/dedy45/gososmed-mobile-agent/releases?per_page=5"
-                val req = okhttp3.Request.Builder()
-                    .url(releasesUrl)
+                val current = BuildConfig.VERSION_NAME
+                val includePre = AgentUpdateState.shouldIncludePrereleases(
+                    currentVersion = current,
+                    isDebugBuild = BuildConfig.DEBUG,
+                    wsUrl = loadWsUrl(),
+                    wsEnv = prefs().getString("ws_env", "").orEmpty()
+                )
+
+                var candidate: AgentUpdateState.ReleaseCandidate? = null
+                val apiReq = okhttp3.Request.Builder()
+                    .url(AgentUpdateState.GITHUB_RELEASES_API_URL)
                     .header("Accept", "application/vnd.github+json")
                     .header("User-Agent", userAgent)
                     .build()
 
-                var bestTag = ""
-                var bestApk = ""
-                val current = BuildConfig.VERSION_NAME
-                val isCurrentDev = current.contains("-dev")
-
-                val resp = updateHttpClient.newCall(req).execute()
-                resp.use { r ->
-                    if (r.isSuccessful) {
-                        val body = r.body?.string().orEmpty()
-                        val array = org.json.JSONArray(body)
-                        for (i in 0 until array.length()) {
-                            val rel = array.getJSONObject(i)
-                            if (rel.optBoolean("draft", false)) continue
-                            val isPre = rel.optBoolean("prerelease", false)
-                            val tag = rel.optString("tag_name", "").removePrefix("v")
-                            if (tag.isEmpty()) continue
-
-                            var apkUrl = ""
-                            val assets = rel.optJSONArray("assets")
-                            if (assets != null) {
-                                for (j in 0 until assets.length()) {
-                                    val a = assets.getJSONObject(j)
-                                    if (a.optString("name", "").endsWith(".apk")) {
-                                        apkUrl = a.optString("browser_download_url", "")
-                                        break
-                                    }
-                                }
-                            }
-
-                            if (!isCurrentDev && isPre) {
-                                continue
-                            }
-                            if (AgentUpdateState.compareVersions(tag, current) > 0) {
-                                bestTag = tag
-                                bestApk = apkUrl
-                                if (!isPre) break
-                            } else if (bestTag.isEmpty()) {
-                                bestTag = tag
-                                bestApk = apkUrl
-                            }
+                var fallbackNeeded = false
+                try {
+                    updateHttpClient.newCall(apiReq).execute().use { r ->
+                        if (r.isSuccessful) {
+                            val body = r.body?.string().orEmpty()
+                            candidate = AgentUpdateState.selectBestRelease(body, includePre)
+                        } else if (r.code == 403 || r.code == 429 || r.code == 404) {
+                            fallbackNeeded = true
+                        } else {
+                            throw IllegalStateException("GitHub HTTP ${r.code}")
                         }
-                    } else if (r.code == 404 || r.code == 403) {
-                        val latestReq = okhttp3.Request.Builder()
-                            .url("https://api.github.com/repos/dedy45/gososmed-mobile-agent/releases/latest")
-                            .header("Accept", "application/vnd.github+json")
-                            .header("User-Agent", userAgent)
-                            .build()
-                        updateHttpClient.newCall(latestReq).execute().use { lr ->
-                            if (!lr.isSuccessful) throw IllegalStateException("GitHub HTTP ${lr.code}")
-                            val json = org.json.JSONObject(lr.body?.string().orEmpty())
-                            bestTag = json.optString("tag_name", "").removePrefix("v")
-                            val assets = json.optJSONArray("assets")
-                            if (assets != null) {
-                                for (i in 0 until assets.length()) {
-                                    val a = assets.getJSONObject(i)
-                                    if (a.optString("name", "").endsWith(".apk")) {
-                                        bestApk = a.optString("browser_download_url", "")
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        throw IllegalStateException("GitHub HTTP ${r.code}")
+                    }
+                } catch (e: Exception) {
+                    if (e is IllegalStateException && e.message?.startsWith("GitHub HTTP ") == true) {
+                        throw e
+                    }
+                    fallbackNeeded = true
+                }
+
+                if (fallbackNeeded || candidate == null) {
+                    val atomReq = okhttp3.Request.Builder()
+                        .url(AgentUpdateState.GITHUB_RELEASES_ATOM_URL)
+                        .header("Accept", "application/atom+xml, application/xml, text/xml")
+                        .header("User-Agent", userAgent)
+                        .build()
+                    updateHttpClient.newCall(atomReq).execute().use { lr ->
+                        if (!lr.isSuccessful) throw IllegalStateException("GitHub Atom HTTP ${lr.code}")
+                        val atomXml = lr.body?.string().orEmpty()
+                        candidate = AgentUpdateState.selectBestReleaseFromAtom(atomXml, includePre)
                     }
                 }
 
-                if (bestTag.isNotEmpty()) {
-                    AgentUpdateState.latestVersion = bestTag
-                    AgentUpdateState.apkUrl = bestApk
-                    AgentUpdateState.checkedAt = System.currentTimeMillis()
+                val resolved = candidate
+                if (resolved != null) {
+                    AgentUpdateState.latestVersion = resolved.version
+                    AgentUpdateState.apkUrl = resolved.apkUrl
+                    AgentUpdateState.latestIsPrerelease = resolved.isPrerelease
                 }
+                AgentUpdateState.checkedAt = System.currentTimeMillis()
+                AgentUpdateState.lastError = ""
+
                 val msg = if (AgentUpdateState.isNewer(current)) {
                     "Update tersedia: v${AgentUpdateState.latestVersion}"
                 } else {
-                    "Sudah versi terbaru (v$current)"
+                    val synced = AgentUpdateState.latestVersion.ifEmpty { current }
+                    "Sudah versi terbaru (GitHub: v$synced)"
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    refreshUpdateState()
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    AgentLog.event("cek update: $msg")
-                    showVersionUpdateDialog()
+                    AgentLog.event("cek update${if (silent) " otomatis" else ""}: $msg")
+                    if (!silent) {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        showVersionUpdateDialog()
+                    }
                 }
             } catch (e: Exception) {
+                AgentUpdateState.lastError = e.message ?: e.javaClass.simpleName
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    toast("Gagal cek update: ${e.message}")
-                    AgentLog.event("cek update gagal: ${e.message}")
+                    AgentLog.event("cek update gagal: ${AgentUpdateState.lastError}")
+                    if (!silent) {
+                        toast("Gagal cek update: ${AgentUpdateState.lastError}")
+                    }
+                }
+            } finally {
+                updateCheckInFlight.set(false)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (::btnCheckUpdate.isInitialized) {
+                        btnCheckUpdate.isEnabled = true
+                    }
+                    refreshUpdateState()
                 }
             }
         }.start()
@@ -807,6 +843,7 @@ class MainActivity : AppCompatActivity() {
         menu.add(0, 3, 3, if (isEn) "📜 Terms of Service" else "📜 Ketentuan Layanan (ToS)")
         menu.add(0, 4, 4, if (isEn) "⭐ License & GitHub Release" else "⭐ Lisensi & Verifikasi GitHub")
         menu.add(0, 5, 5, if (isEn) "🛡️ Complete Trust Center" else "🛡️ Pusat Kepercayaan Lengkap")
+        menu.add(0, 6, 6, getString(R.string.menu_check_update))
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -815,6 +852,7 @@ class MainActivity : AppCompatActivity() {
                 3 -> showTermsOfServiceDialog(isEn)
                 4 -> openGitHubRepository(isEn)
                 5 -> showTrustAndLegalDialog()
+                6 -> showVersionUpdateDialog()
             }
             true
         }
@@ -2430,6 +2468,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 toast("Server diatur ke $envName")
                 AgentLog.event("lingkungan server: $envName")
+                checkUpdateNow(silent = true)
             }
         }
     }
@@ -2511,6 +2550,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshStatus()
         refreshUpdateState()
+        if (AgentUpdateState.isCheckStale()) {
+            checkUpdateNow(silent = true)
+        }
         // SECURITY: do not start the LAN server on resume. Only sync UI to real state.
         syncRemoteControllerUi()
         window.decorView.removeCallbacks(liveStatusTicker)

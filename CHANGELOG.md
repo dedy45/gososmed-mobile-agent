@@ -11,6 +11,21 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.23-dev.5] - 2026-12-06 (DEV)
+
+- Prerelease dev (`1.2.23-dev.5`, `versionCode = 68`) di atas `v1.2.23-dev.4`.
+- **Perbaikan Cek Update Otomatis Saat Start, Sinkronisasi GitHub, & Penghapusan Pembajakan Mode Debug (`AgentUpdateState.kt`, `MainActivity.kt`, `activity_main.xml`, `strings.xml`, `AgentUpdateStateTest.kt`)**:
+  - Menghapus counter tap `Mode Debug` dari badge versi `versionTv` (ketuk `versionTv` kini langsung membuka dialog `Versi & Pembaruan GoSosmed`, tahan lama mengecek pembaruan langsung; pintu pengembang dipindah ke ketuk 7x pada `deviceInfoTv`).
+  - Menambahkan kartu `Pembaruan aplikasi` (`cardUpdate`, `tvUpdateStatus`, tombol `Cek Update` dan `Unduh APK`) yang terlihat di tab **Setup** serta item menu `Cek Update Aplikasi` di menu navigasi kanan atas.
+  - Mengaktifkan pengecekan pembaruan otomatis ke GitHub saat aplikasi mulai (`onCreate` -> `checkUpdateNow(silent = true)`), saat `onResume` bila cache kedaluwarsa (`AUTO_CHECK_TTL_MS = 5 menit`), dan saat pergantian lingkungan server Dev/Produksi.
+  - Memperbaiki bug seleksi rilis di `AgentUpdateState.selectBestRelease()` agar membandingkan versi kandidat terhadap kandidat terbaik (bukan menimpa rilis terbaru dengan rilis lama), melewati draft/rilis tanpa aset `.apk`, mengikuti kanal lingkungan (`shouldIncludePrereleases`), serta menambahkan cadangan feed Atom GitHub (`selectBestReleaseFromAtom()`) bila API REST GitHub terkena limit HTTP `403`/`429`.
+- **Verifikasi & Batas Jujur (`AGENTS.md` §2.1)**:
+  - **JVM Unit Test & Lint:** `gradle testDebugUnitTest lintVitalRelease assembleDebug --no-daemon` lulus (`331/331` tes pada `46` suite, 0 error lint rilis).
+  - **Validasi MuMuPlayer (Android 15.0, `127.0.0.1:16384`):**
+    - Tanpa mengetuk apa pun saat start, kartu `cardUpdate` di tab Setup menampilkan `Versi: v1.2.23-dev.4 (67) • Kanal Dev + Stabil` dan `Status: Aplikasi Sudah Versi Terbaru ✓ (GitHub: v1.2.23-dev.4)`.
+    - Ketuk tombol `Cek Update` maupun ketuk badge `versionTv` membuka dialog `Versi & Pembaruan GoSosmed` dengan status sinkronisasi GitHub nyata tanpa memunculkan `Mode Debug` dan 0 error di `logcat`.
+  - **Batas Belum Terverifikasi:** Unduh & instalasi update `v1.2.23-dev.5` dari HP fisik nyata belum diuji — rilis diterbitkan di kanal `-dev` untuk diuji langsung pada HP fisik Anda.
+
 ## [1.2.23-dev.4] - 2026-12-06 (DEV)
 
 - Prerelease dev (`1.2.23-dev.4`, `versionCode = 67`) di atas `v1.2.23-dev.3` untuk uji langsung di HP fisik setelah validasi MuMuPlayer.

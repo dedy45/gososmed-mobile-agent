@@ -105,7 +105,11 @@
     <string name="notif_desc">Displays real-time agent connectivity status in the system status bar.</string>
 
     <string name="update_title">App Updates</string>
-    <string name="update_desc">Latest version checked automatically when connected to server. Long-press version label above for manual check.</string>
+    <string name="update_desc">Latest version syncs automatically from GitHub on app startup. Tap the version badge above or the button below to check manually.</string>
+    <string name="update_checking">Checking GitHub releases…</string>
+    <string name="update_channel_dev">Dev + Stable channel</string>
+    <string name="update_channel_stable">Stable channel</string>
+    <string name="menu_check_update">🔄 Check App Updates</string>
 
     <!-- Buttons -->
     <string name="btn_activate">Activate</string>
