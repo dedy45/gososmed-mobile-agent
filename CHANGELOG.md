@@ -11,6 +11,22 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.23] - 2026-12-06 (STABLE)
+
+Rilis produksi stabil (`versionCode = 69`, `versionName = "1.2.23"`) yang mempromosikan seluruh perbaikan teruji dari kanal `v1.2.23-dev.1` hingga `v1.2.23-dev.5`.
+
+### Ringkasan Perubahan Utama
+- **Penghematan Daya & Anti-Panas (On-Demand Power Leases):** Mengganti `PARTIAL_WAKE_LOCK` + `WifiManager.WIFI_MODE_FULL_HIGH_PERF` permanen 24/7 dengan `PowerLeaseController` (*on-demand* dengan tenggang 30 detik dan `WIFI_MODE_FULL_LOW_LATENCY` pada API 29+), mengonsolidasikan heartbeat WebSocket (`HEARTBEAT_MS = 20000L`, `PING_INTERVAL_MS = 25000L`), mengurangi IPC aksesibilitas berulang dan memperpanjang `notificationTimeout` ke 300 ms, memindahkan ticker UI ke executor tunggal 3000 ms, mengubah polling `goso-jpeg-fallback` menjadi *event-driven wait*, menghentikan `AudioRecord` saat audio nonaktif, dan menambah guard auto-stop pada `LiveFrameSession` (`DEFAULT_MAX_CONSECUTIVE_ACK_TIMEOUTS = 10`, durasi maks 10 menit).
+- **Diagnostik Jujur (`:8765`, `Anti-Deteksi`) & Telemetri RAM/Termal:** Memperbaiki `LocalWebServer.isRunning` (`!serverSocket.isClosed`), menutup `LocalWebServer` di `CaptureService.onDestroy()`, menambah pelacakan `StartSource` (`MANUAL_SWITCH` vs `REMOTE_COMMAND`, auto-stop idle remote 3 menit), menyinkronkan switch Remote Controller, menghapus status hijau palsu `Anti-Deteksi`, serta memisahkan `RAM Agent` (Total PSS proses + Heap JVM) dari `RAM Sistem` dan status termal OS (`PowerManager.currentThermalStatus`).
+- **Cek Update Otomatis Saat Start & Sinkronisasi GitHub:** Menghapus counter tap `Mode Debug` dari badge versi `versionTv` (dipindah ke ketuk 7x `deviceInfoTv`), menambah kartu `Pembaruan aplikasi` (`cardUpdate`) di tab Setup dan item menu `Cek Update Aplikasi`, mengaktifkan sinkronisasi otomatis saat start (`onCreate` / `onResume` TTL 5 menit / ganti server), serta memperbaiki `AgentUpdateState.selectBestRelease()` dengan cadangan Atom feed GitHub.
+- **Bridge Opsi C (App Links `pair.bamsbung.id` / `dev-pair.bamsbung.id` & TWA/Custom Tabs):** Menambahkan `PairingLinkParser` dengan allowlist host WS ketat (`api.bamsbung.id`, `dev-api.bamsbung.id`), pemetaan statis `return_to`/`surface`, tombol **Buka Dasbor GoSosmed** prioritas TWA lalu Chrome Custom Tabs, serta pemusatan domain & paket TWA di `app/build.gradle.kts`.
+- **Stabilitas ADB, Protocol v2, MediaStager, & Ketahanan CI:** Dukungan `DisplayPower` API 26–35 (`assets/display_power.jar`), kelengkapan 7 command Protocol v2 + firewall shell multi-segmen, deduplikasi pra-staging & pembersihan media fail-closed di `MediaStager`, eliminasi spam notifikasi ADB (`agent_status_v2`), kunci dependensi BouncyCastle `1.81` + mirror GCS Maven Central, serta `@SuppressLint("BlockedPrivateApi")` pada helper `app_process`.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test & Lint:** `gradle testDebugUnitTest lintVitalRelease assembleDebug --no-daemon` lulus (`331/331` tes pada `46` suite, `0` error `lintVitalRelease`), dan `apksigner verify` diverifikasi otomatis pada alur rilis GitHub Actions.
+- **Validasi Live MuMuPlayer (Android 15.0, `127.0.0.1:16384`):** Tervalidasi penuh melintasi `v1.2.23-dev.1` hingga `v1.2.23-dev.5` serta smoke test rilis `v1.2.23 (69)` (idle `Wake Locks: size=0`, `0 ms` lock Wi-Fi, CPU idle `0.0%`, `RAM Agent` selaras `dumpsys meminfo`, sinkronisasi `:8765`, auto-sync update GitHub saat start tanpa `Mode Debug`, roundtrip Opsi C TWA, Protocol v2, dan `MediaStager`), serta dipromosikan ke produksi setelah iterasi pengujian pengguna pada kanal `v1.2.23-dev.x`.
+- **Batas Belum Terverifikasi:** Verifikasi jangka panjang suhu chipset/baterai dan pairing Wireless ADB mDNS interaktif pada HP fisik OEM (MIUI/HyperOS) serta `DisplayPower off` fisik belum dijalankan pada rilis ini. Selain itu, endpoint `https://pair.bamsbung.id/.well-known/assetlinks.json` memerlukan deploy Cloudflare Pages produksi (`gososmed-app`) agar menyajikan JSON `200` (saat ini `dev-pair.bamsbung.id` sudah aktif menyajikan `200 application/json` dengan SHA-256 rilis `74:19:7A:...`).
+
 ## [1.2.23-dev.5] - 2026-12-06 (DEV)
 
 - Prerelease dev (`1.2.23-dev.5`, `versionCode = 68`) di atas `v1.2.23-dev.4`.
