@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -20,6 +21,7 @@ import com.gososmed.agent.privileged.AdbPairingController
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -50,12 +52,14 @@ class AgentForegroundService : Service() {
 
     companion object {
         private const val TAG = "GoAgent"
-        private const val CHANNEL_ID = "agent"
+        private const val LEGACY_CHANNEL_ID = "agent"
+        private const val CHANNEL_ID = "agent_status_v2"
         private const val NOTIF_ID = 1
 
         const val ACTION_SET_PAIRING = "com.gososmed.agent.SET_PAIRING"
         const val EXTRA_WS_URL = "ws_url"
         const val EXTRA_PAIRING_CODE = "pairing_code"
+        const val EXTRA_ALLOW_ENV_FALLBACK = "allow_env_fallback"
         const val ACTION_STOP_WS = "com.gososmed.agent.STOP_WS"
 
         // Broadcast status agar MainActivity (yang mungkin sudah mati) bisa
@@ -63,9 +67,14 @@ class AgentForegroundService : Service() {
         const val ACTION_STATUS = "com.gososmed.agent.STATUS"
         const val EXTRA_STATUS = "status"
         const val EXTRA_REJECTED = "rejected"
+        const val EXTRA_PAIRED_CODE = "paired_code"
 
         @Volatile
         var instance: AgentForegroundService? = null
+            private set
+
+        @Volatile
+        var lastPairedCode: String = ""
             private set
 
         fun commandIntent(context: Context, cmd: String, text: String? = null): Intent {
@@ -76,25 +85,26 @@ class AgentForegroundService : Service() {
         }
 
         internal fun canAccessCredentialStorage(userUnlocked: Boolean): Boolean = userUnlocked
+
+        internal fun shouldPostNotification(previousKey: String?, nextKey: String): Boolean =
+            previousKey != nextKey
     }
 
+    @Volatile
     private var ws: AgentWsClient? = null
 
-    // v0.9.11 — ANTI-DOZE: CPU dan Wi-Fi lock untuk menjaga koneksi WS + ADB
-    // saat HP idle. Tanpa ini, Android Doze mode mematikan Wi-Fi radio dan
-    // menjeda CPU setelah ~15 menit layar mati — memutus KEDUA transport:
-    //   - WebSocket ke server → device terlihat "offline" di dasbor
-    //   - ADB lokal (wireless debugging) → command harvest gagal
-    //
-    // PARTIAL_WAKE_LOCK = CPU tetap nyala, layar tetap mati (hemat baterai).
-    // WifiLock MODE_FULL_HIGH_PERF = Wi-Fi radio tetap aktif pada frekuensi
-    // penuh (tidak downgrade ke low-power scanning).
-    //
-    // Keduanya di-release di onDestroy() — tidak bocor.
+    // On-demand CPU & Wi-Fi power leases: held only while executing commands,
+    // streaming frames, or within the short idle grace window (plus CPU-only pin
+    // when explicit Server Mode is enabled).
+    private val powerLease = PowerLeaseController()
+    private val powerLockGuard = Any()
+    private var powerReleaseFuture: ScheduledFuture<*>? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     @Volatile
     private var lastWsStatus: String = ""
+    @Volatile
+    private var lastNotificationKey: String? = null
     private var watchdogExecutor: ScheduledExecutorService? = null
     private var unlockReceiverRegistered = false
     private val adbStateListener: () -> Unit = { updateNotification() }
@@ -113,6 +123,30 @@ class AgentForegroundService : Service() {
     fun getWsClient(): AgentWsClient? = ws
     fun getLastWsStatus(): String = lastWsStatus
 
+    fun beginPowerLease(reason: String = "cmd") {
+        powerLease.beginOperation()
+        reconcilePowerLocks()
+    }
+
+    fun endPowerLease(reason: String = "cmd") {
+        powerLease.endOperation()
+        reconcilePowerLocks()
+    }
+
+    fun bumpPowerLease(reason: String = "activity") {
+        powerLease.bumpActivity()
+        reconcilePowerLocks()
+    }
+
+    fun setServerModePinned(pinned: Boolean) {
+        powerLease.setServerModePinned(pinned)
+        reconcilePowerLocks()
+    }
+
+    fun isPowerLeaseActive(): Boolean = powerLease.isActive()
+
+    fun isWifiLockHeld(): Boolean = synchronized(powerLockGuard) { wifiLock?.isHeld == true }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -120,21 +154,26 @@ class AgentForegroundService : Service() {
         try {
             AdbPairingController.addStateListener(adbStateListener)
             AgentAccessibilityService.addStateListener(a11yStateListener)
-            acquireWakeLocks()
 
             val nm = getSystemService(NotificationManager::class.java)
+            try { nm?.deleteNotificationChannel(LEGACY_CHANNEL_ID) } catch (_: Throwable) {}
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Agent GoSosmed Service",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Status liveness otomasi Agent GoSosmed (A11y, Wireless ADB, Server)"
-                setShowBadge(true)
+                setShowBadge(false)
+                enableLights(false)
+                enableVibration(false)
+                setSound(null, null)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             nm?.createNotificationChannel(channel)
 
-            startForegroundCompat(buildNotification())
+            val (initialNotif, initialKey) = buildNotificationWithKey()
+            lastNotificationKey = initialKey
+            startForegroundCompat(initialNotif)
 
             if (canAccessCredentialStorage(BootReceiver.isUserUnlocked(this))) {
                 initCredentialBackedSubsystems()
@@ -168,9 +207,12 @@ class AgentForegroundService : Service() {
 
     private fun initCredentialBackedSubsystems() {
         try {
+            powerLease.setServerModePinned(prefs().getBoolean("server_mode", false))
             AdbPairingController.bootstrap(this)
+            com.gososmed.agent.headless.DisplayPowerManager.ensureJarDeployed(this)
             startWsFromPrefs()
             startWatchdog()
+            reconcilePowerLocks()
         } catch (t: Throwable) {
             Log.e(TAG, "initCredentialBackedSubsystems gagal: ${t.message}", t)
             AgentLog.event("init error: ${t.javaClass.simpleName}: ${t.message}")
@@ -204,7 +246,7 @@ class AgentForegroundService : Service() {
      * Membangun notifikasi persisten real-time yang menampilkan kondisi nyata
      * Aksesibilitas, Wireless ADB, dan koneksi server WebSocket.
      */
-    private fun buildNotification(hint: String? = null): Notification {
+    private fun buildNotificationWithKey(hint: String? = null): Pair<Notification, String> {
         val mainIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -230,11 +272,16 @@ class AgentForegroundService : Service() {
             else -> "ADB: BELUM DIPASANGKAN"
         }
 
-        val wsText = if (wsConnected) "WS: ONLINE ✓" else "WS: $lastWsStatus"
+        val effectiveWs = lastWsStatus.ifBlank { "BELUM TERHUBUNG" }
+        val wsText = if (wsConnected) "WS: ONLINE ✓" else "WS: $effectiveWs"
         val summary = "$a11yText • $adbText"
-        val detail = if (!hint.isNullOrEmpty()) "$summary\n$wsText\nStatus: $hint" else "$summary\n$wsText"
+        val detail = if (!hint.isNullOrEmpty() && hint != lastWsStatus) {
+            "$summary\n$wsText\nStatus: $hint"
+        } else {
+            "$summary\n$wsText"
+        }
 
-        return Notification.Builder(this, CHANNEL_ID)
+        val notif = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Agent GoSosmed • Server Mode")
             .setContentText(summary)
             .setStyle(Notification.BigTextStyle().bigText(detail))
@@ -243,12 +290,16 @@ class AgentForegroundService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
+        return notif to "$summary|$detail"
     }
 
     fun updateNotification(hint: String? = null) {
         try {
+            val (notif, key) = buildNotificationWithKey(hint)
+            if (!shouldPostNotification(lastNotificationKey, key)) return
+            lastNotificationKey = key
             val nm = getSystemService(NotificationManager::class.java)
-            nm?.notify(NOTIF_ID, buildNotification(hint))
+            nm?.notify(NOTIF_ID, notif)
         } catch (t: Throwable) {
             Log.w(TAG, "updateNotification gagal: ${t.message}")
         }
@@ -271,12 +322,13 @@ class AgentForegroundService : Service() {
                 // 2) Reconcile aksesibilitas dari OS settings
                 AgentAccessibilityService.reconcileFromSettings(applicationContext)
 
-                // 3) Update notifikasi live
+                // 3) Update notifikasi live & rekonsiliasi power lock
                 updateNotification()
+                reconcilePowerLocks()
             } catch (t: Throwable) {
                 Log.w(TAG, "Watchdog error: ${t.message}")
             }
-        }, 3, 10, TimeUnit.SECONDS)
+        }, 5, 30, TimeUnit.SECONDS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -289,12 +341,16 @@ class AgentForegroundService : Service() {
                 intent?.action == ACTION_SET_PAIRING -> {
                     val url = intent.getStringExtra(EXTRA_WS_URL)?.trim().orEmpty()
                     val code = intent.getStringExtra(EXTRA_PAIRING_CODE)?.trim().orEmpty()
+                    val allowEnvFallback = intent.getBooleanExtra(EXTRA_ALLOW_ENV_FALLBACK, true)
                     if (url.isNotEmpty() && code.isNotEmpty()) {
+                        lastPairedCode = ""
+                        val env = if (url.contains("dev-api")) "dev" else "prod"
                         prefs().edit()
                             .putString("ws_url", url)
+                            .putString("ws_env", env)
                             .putString("pairing_code", code)
                             .apply()
-                        startWs(url, code)
+                        startWs(url, code, allowEnvFallback = allowEnvFallback)
                     }
                 }
                 intent?.action == ACTION_STOP_WS -> {
@@ -364,13 +420,14 @@ class AgentForegroundService : Service() {
                 Log.i(TAG, "ws status ($url): $status")
                 lastWsStatus = status
                 if (status.contains("paired")) {
+                    lastPairedCode = code
                     val env = if (url.contains("dev-api")) "dev" else "prod"
                     prefs().edit()
                         .putString("ws_url", url)
                         .putString("ws_env", env)
                         .apply()
                 }
-                broadcastStatus(status, rejected = false)
+                broadcastStatus(status, rejected = false, pairedCode = if (status.contains("paired")) code else "")
                 updateNotification(status)
             },
             onPairingRejected = { reason ->
@@ -387,9 +444,10 @@ class AgentForegroundService : Service() {
                         startWs(altUrl, code, allowEnvFallback = false)
                     }
                 } else {
-                    // M2: pairing ditolak di kedua server → hapus kode tersimpan
+                    // M2: pairing ditolak → hapus kode tersimpan
+                    lastPairedCode = ""
                     prefs().edit().remove("pairing_code").apply()
-                    broadcastStatus("pairing ditolak: $reason", rejected = true)
+                    broadcastStatus("pairing ditolak: $reason", rejected = true, pairedCode = "")
                 }
             }
         ).also { it.start() }
@@ -398,13 +456,17 @@ class AgentForegroundService : Service() {
     private fun stopWs() {
         ws?.destroy()
         ws = null
-        broadcastStatus("stopped", rejected = false)
+        lastPairedCode = ""
+        lastWsStatus = "stopped"
+        broadcastStatus("stopped", rejected = false, pairedCode = "")
+        updateNotification()
     }
 
-    private fun broadcastStatus(status: String, rejected: Boolean) {
+    private fun broadcastStatus(status: String, rejected: Boolean, pairedCode: String = "") {
         val i = Intent(ACTION_STATUS).setPackage(packageName)
             .putExtra(EXTRA_STATUS, status)
             .putExtra(EXTRA_REJECTED, rejected)
+            .putExtra(EXTRA_PAIRED_CODE, pairedCode)
         try {
             sendBroadcast(i)
         } catch (e: Exception) {
@@ -424,61 +486,84 @@ class AgentForegroundService : Service() {
         Log.i(TAG, "ForegroundService destroyed")
         instance = null
         unregisterUnlockReceiver()
+        powerReleaseFuture?.cancel(false)
+        powerReleaseFuture = null
+        powerLease.reset()
         watchdogExecutor?.shutdownNow()
         watchdogExecutor = null
         AdbPairingController.removeStateListener(adbStateListener)
         AgentAccessibilityService.removeStateListener(a11yStateListener)
         ws?.destroy()
         ws = null
-        // v0.9.11 — release locks. Tanpa ini, CPU dan Wi-Fi tetap nyala
-        // setelah service mati → baterai boros.
         releaseWakeLocks()
         super.onDestroy()
     }
 
-    /**
-     * v0.9.11 — Acquire PARTIAL_WAKE_LOCK + WifiLock agar Doze mode
-     * tidak memutus koneksi WS dan ADB saat HP idle.
-     *
-     * PARTIAL_WAKE_LOCK: CPU tetap jalan, layar boleh mati.
-     * WifiLock HIGH_PERF: Wi-Fi radio tetap full-power.
-     *
-     * Kedua lock memakai tag "gososmed:agent" agar mudah diidentifikasi
-     * di `dumpsys power` dan `dumpsys wifi` saat debugging baterai.
-     */
-    private fun acquireWakeLocks() {
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            wakeLock = pm?.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
-                "gososmed:agent"
-            )?.apply {
-                acquire()
-            }
+    private fun reconcilePowerLocks() {
+        synchronized(powerLockGuard) {
+            try {
+                val now = System.currentTimeMillis()
+                if (powerLease.shouldHoldCpuLock(now)) {
+                    if (wakeLock == null) {
+                        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        wakeLock = pm?.newWakeLock(
+                            PowerManager.PARTIAL_WAKE_LOCK,
+                            "gososmed:agent"
+                        )?.apply {
+                            setReferenceCounted(false)
+                        }
+                    }
+                    wakeLock?.acquire(120_000L)
+                } else {
+                    wakeLock?.let { if (it.isHeld) it.release() }
+                }
 
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            @Suppress("DEPRECATION") // WifiLock HIGH_PERF deprecated API 34+ tapi masih berfungsi
-            wifiLock = wm?.createWifiLock(
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF,
-                "gososmed:agent"
-            )?.apply {
-                acquire()
+                if (powerLease.shouldHoldWifiLock(now)) {
+                    if (wifiLock == null) {
+                        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                        val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                        }
+                        wifiLock = wm?.createWifiLock(wifiMode, "gososmed:agent")?.apply {
+                            setReferenceCounted(false)
+                        }
+                    }
+                    wifiLock?.let { if (!it.isHeld) it.acquire() }
+                } else {
+                    wifiLock?.let { if (it.isHeld) it.release() }
+                }
+
+                powerReleaseFuture?.cancel(false)
+                powerReleaseFuture = null
+                val delayMs = powerLease.nextExpiryDelayMs(now)
+                val exec = watchdogExecutor
+                if (delayMs > 0L && exec != null && !exec.isShutdown) {
+                    powerReleaseFuture = exec.schedule({
+                        reconcilePowerLocks()
+                    }, delayMs + 50L, TimeUnit.MILLISECONDS)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal rekonsiliasi power locks: ${e.message}")
             }
-            Log.i(TAG, "Wake locks acquired (CPU + Wi-Fi)")
-        } catch (e: Exception) {
-            Log.w(TAG, "Gagal acquire wake lock: ${e.message}")
         }
     }
 
     private fun releaseWakeLocks() {
-        try {
-            wakeLock?.let { if (it.isHeld) it.release() }
-            wakeLock = null
-            wifiLock?.let { if (it.isHeld) it.release() }
-            wifiLock = null
-            Log.i(TAG, "Wake locks released")
-        } catch (e: Exception) {
-            Log.w(TAG, "Gagal release wake lock: ${e.message}")
+        synchronized(powerLockGuard) {
+            try {
+                powerReleaseFuture?.cancel(false)
+                powerReleaseFuture = null
+                wakeLock?.let { if (it.isHeld) it.release() }
+                wakeLock = null
+                wifiLock?.let { if (it.isHeld) it.release() }
+                wifiLock = null
+                Log.i(TAG, "Wake locks released")
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal release wake lock: ${e.message}")
+            }
         }
     }
 }

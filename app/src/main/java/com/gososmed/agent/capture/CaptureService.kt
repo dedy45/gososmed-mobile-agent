@@ -213,7 +213,8 @@ class CaptureService : Service() {
                     }
                 }
             }
-            handler.postDelayed(this, 1000L)
+            val nextDelay = if (LocalWebServer.hasClients) 2000L else 5000L
+            handler.postDelayed(this, nextDelay)
         }
     }
 
@@ -235,6 +236,8 @@ class CaptureService : Service() {
                     startAudioCapture(p)
                 }
             }
+        } else if (!enabled) {
+            handler.post { stopAudioCapture() }
         }
     }
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -251,6 +254,10 @@ class CaptureService : Service() {
             val code = intent?.getIntExtra("code", 0) ?: 0
             @Suppress("DEPRECATION")
             val data = intent?.getParcelableExtra<Intent>("data")
+            if (data == null && projection == null) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
             if (data == null || projection != null) return START_NOT_STICKY
 
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
@@ -281,7 +288,9 @@ class CaptureService : Service() {
 
             handler.post {
                 reconfigure()
-                startAudioCapture(p)
+                if (isAudioEnabled) {
+                    startAudioCapture(p)
+                }
                 updateWakeLock()
                 handler.removeCallbacks(watchdogTicker)
                 handler.postDelayed(watchdogTicker, 2000L)
@@ -449,10 +458,7 @@ class CaptureService : Service() {
                 override fun onInputBufferAvailable(mc: MediaCodec, idx: Int) {}
 
                 override fun onOutputFormatChanged(mc: MediaCodec, fmt: MediaFormat) {
-                    // AVC mengirim csd-0 (SPS) + csd-1 (PPS). HEVC bisa
-                    // mengirim VPS/SPS/PPS sebagai csd-0 gabungan, atau
-                    // terpisah di csd-0..csd-2 tergantung pabrikan. Kumpulkan
-                    // semua csd-N yang ada, berurutan.
+                    if (mc !== activeCodec) return
                     val parts = ArrayList<ByteArray>(3)
                     var i = 0
                     while (true) {
@@ -500,11 +506,13 @@ class CaptureService : Service() {
                             }
 
                             // Broadcast directly and exclusively to local high-speed web server (Port 8765)
-                            LocalWebServer.broadcastBinary(payload)
+                            LocalWebServer.broadcastBinary(payload, droppable = !isKey)
                             watchdog.onFrame(android.os.SystemClock.elapsedRealtime())
                         }
-                        mc.releaseOutputBuffer(idx, false)
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                    } finally {
+                        try { mc.releaseOutputBuffer(idx, false) } catch (_: Exception) {}
+                    }
                 }
 
                 override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
@@ -640,29 +648,34 @@ class CaptureService : Service() {
         return bytes
     }
 
+    private fun stopAudioCapture() {
+        val at = audioThread
+        audioThread = null
+        at?.interrupt()
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { at?.join(250) } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
+        audioRecord = null
+    }
+
     private fun release() {
         activeCodec = null
+        handler.removeCallbacks(watchdogTicker)
         val cb = projectionCallback
         projectionCallback = null
         if (cb != null) {
             try { projection?.unregisterCallback(cb) } catch (_: Exception) {}
         }
-        virtualDisplay?.release()
+        try { virtualDisplay?.release() } catch (_: Exception) {}
         virtualDisplay = null
         try { codec?.stop() } catch (_: Exception) {}
-        codec?.release()
+        try { codec?.release() } catch (_: Exception) {}
         codec = null
-        inputSurface?.release()
+        try { inputSurface?.release() } catch (_: Exception) {}
         inputSurface = null
         currentConfigKey = ""
         LocalWebServer.cachedConfig = null
-        audioThread?.interrupt()
-        audioThread = null
-        try {
-            audioRecord?.stop()
-            audioRecord?.release()
-            audioRecord = null
-        } catch (_: Exception) {}
+        stopAudioCapture()
     }
 
     private fun startAudioCapture(p: MediaProjection) {
@@ -732,6 +745,7 @@ class CaptureService : Service() {
     }
     override fun onDestroy() {
         instance = null
+        try { LocalWebServer.stop() } catch (_: Throwable) {}
         synchronized(this) {
             try {
                 if (wakeLock?.isHeld == true) {

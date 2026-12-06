@@ -86,4 +86,60 @@ class LocalWebServerTest {
         val drained = listOf(queue.take(), queue.take(), queue.take()).map { it.data[0].toInt() }
         assertEquals(listOf(1, 3, 4), drained)
     }
+
+    @Test
+    fun testIsSocketAliveRejectsClosedServerSocket() {
+        val ss = java.net.ServerSocket(0)
+        try {
+            assertTrue(LocalWebServer.isSocketAlive(true, ss))
+            ss.close()
+            // ServerSocket.isBound() remains true after close(), so !isClosed is essential.
+            assertTrue(ss.isBound)
+            assertFalse(LocalWebServer.isSocketAlive(true, ss))
+            assertFalse(LocalWebServer.isSocketAlive(false, ss))
+        } finally {
+            try { ss.close() } catch (_: Exception) {}
+        }
+    }
+
+    @Test
+    fun testShouldAutoStopForIdleOnlyAppliesToRemoteStartedIdleServer() {
+        val now = 200_000L
+        assertTrue(
+            LocalWebServer.shouldAutoStopForIdle(
+                source = LocalWebServer.StartSource.REMOTE_COMMAND,
+                captureAlive = false,
+                activeClients = 0,
+                lastActivityMs = 10_000L,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            LocalWebServer.shouldAutoStopForIdle(
+                source = LocalWebServer.StartSource.MANUAL_SWITCH,
+                captureAlive = false,
+                activeClients = 0,
+                lastActivityMs = 10_000L,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            LocalWebServer.shouldAutoStopForIdle(
+                source = LocalWebServer.StartSource.REMOTE_COMMAND,
+                captureAlive = false,
+                activeClients = 1,
+                lastActivityMs = 10_000L,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            LocalWebServer.shouldAutoStopForIdle(
+                source = LocalWebServer.StartSource.REMOTE_COMMAND,
+                captureAlive = true,
+                activeClients = 0,
+                lastActivityMs = 10_000L,
+                nowMs = now
+            )
+        )
+    }
 }

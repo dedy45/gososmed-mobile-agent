@@ -25,7 +25,7 @@
     <!-- Header & Banner -->
     <string name="byod_workflow_header">ALUR KERJA BYOD</string>
     <string name="checking_status">● MEMERIKSA…</string>
-    <string name="workflow_concept_note">Diagram konsep alur kerja, bukan tangkapan layar dasbor.</string>
+    <string name="workflow_concept_note">BYOD Local Device Bridge • Apache-2.0 Open Source</string>
 
     <!-- Beranda -->
     <string name="this_device_label">Perangkat ini</string>
@@ -69,6 +69,15 @@
     <string name="telemetry_temp_hot">Panas [WARN]</string>
     <string name="telemetry_temp_normal">Normal ✓</string>
     <string name="telemetry_temp_format">🌡️ Suhu HP     : %1$s°C (%2$s)</string>
+    <string name="telemetry_ram_format">🧠 RAM Agent   : %1$s\n📦 RAM Sistem  : %2$s</string>
+    <string name="telemetry_cpu_format">⚡ CPU &amp; Termal: %1$d Core • %2$s • %3$s</string>
+    <string name="telemetry_thermal_normal">Termal Normal</string>
+    <string name="telemetry_thermal_warm">Termal Hangat</string>
+    <string name="telemetry_thermal_hot">Termal Panas</string>
+    <string name="telemetry_thermal_throttling">Throttling</string>
+    <string name="telemetry_thermal_critical">Termal Kritis</string>
+    <string name="telemetry_power_active">Mode Aktif</string>
+    <string name="telemetry_power_idle">Mode Hemat</string>
     <string name="telemetry_network_waiting">Menunggu ping…</string>
     <string name="telemetry_network_format">📶 Jaringan    : %1$s\n⏱️ Latensi RTT : %2$s</string>
     <string name="server_overlay_info_format">Baterai: %1$d%% • Suhu: %2$s°C • Latensi: %3$s</string>
@@ -96,7 +105,11 @@
     <string name="notif_desc">Menampilkan status koneksi agent yang sedang berjalan.</string>
 
     <string name="update_title">Pembaruan aplikasi</string>
-    <string name="update_desc">Versi terbaru dicek otomatis setiap tersambung ke server. Tahan teks versi di atas untuk cek manual.</string>
+    <string name="update_desc">Versi terbaru disinkronkan otomatis dari GitHub saat aplikasi dibuka. Ketuk badge versi di atas atau tombol di bawah untuk cek manual.</string>
+    <string name="update_checking">Memeriksa pembaruan GitHub…</string>
+    <string name="update_channel_dev">Kanal Dev + Stabil</string>
+    <string name="update_channel_stable">Kanal Stabil</string>
+    <string name="menu_check_update">🔄 Cek Update Aplikasi</string>
 
     <!-- Tombol Aksi -->
     <string name="btn_activate">Aktifkan</string>
@@ -131,4 +144,35 @@
     <string name="debug_mode_title">Mode Debug</string>
     <string name="btn_recheck">Periksa Ulang</string>
     <string name="btn_copy_report">Salin Laporan</string>
+
+    <!-- Layar Redup, Keyboard Virtual, dan Status Terlokalisasi -->
+    <string name="global_dim_title">Layar Redup Otomasi</string>
+    <string name="global_dim_desc">Kunci kecerahan sistem Android ke 1% secara global saat automasi berjalan agar HP tetap dingin (default: nonaktif).</string>
+    <string name="ime_title">Keyboard Virtual (Unicode IME)</string>
+    <string name="ime_desc">Opsional. Membantu penulisan karakter Unicode/emoji di editor khusus atau kontrol web tanpa mengganti keyboard utama HP Anda.</string>
+    <string name="btn_ime_settings">Setelan Keyboard</string>
+    <string name="status_active_short">AKTIF ✓</string>
+    <string name="status_inactive_short">BELUM AKTIF</string>
+    <string name="status_not_yet_short">BELUM</string>
+    <string name="status_adb_connected_short">TERSAMBUNG ✓</string>
+    <string name="status_adb_disconnected_short">TERPUTUS</string>
+    <string name="status_adb_unpaired_short">BELUM DIHUBUNGKAN</string>
+    <string name="pin_hint_off">⚠️ PIN mati: siapa pun di Wi-Fi ini bisa mengendalikan HP tanpa PIN.</string>
+    <string name="update_dialog_title">Versi &amp; Pembaruan GoSosmed</string>
+    <string name="update_installed_format">Versi Terpasang: v%1$s (%2$d)</string>
+    <string name="update_status_available">Status: Tersedia Pembaruan v%1$s ✨</string>
+    <string name="update_status_latest">Status: Aplikasi Sudah Versi Terbaru ✓</string>
+    <string name="update_status_unchecked">Status: Belum Memeriksa Pembaruan</string>
+    <string name="ime_enabled_toast">Keyboard Virtual terdaftar ✓ (keyboard utama Anda tetap aktif)</string>
+    <string name="ime_disabled_toast">Keyboard Virtual dinonaktifkan</string>
+    <string name="ime_manual_toast">Wireless ADB belum aktif — aktifkan/nonaktifkan di Setelan Keyboard Android</string>
+    <string name="remote_disabled_toast">Remote Controller dinonaktifkan</string>
+    <string name="remote_need_a11y_toast">Aktifkan Aksesibilitas (Langkah 1) terlebih dahulu!</string>
+    <string name="global_dim_need_adb_toast">Wireless ADB belum aktif — kecerahan global membutuhkan izin ADB</string>
+    <string name="btn_open_dashboard">Buka Dasbor GoSosmed</string>
+    <string name="dashboard_open_failed_toast">Tidak dapat membuka browser untuk Dasbor GoSosmed</string>
+    <string name="pair_link_rejected_toast">Tautan pairing ditolak demi keamanan: %1$s</string>
+    <string name="pair_link_lan_confirm_title">Konfirmasi Server LAN (Debug)</string>
+    <string name="pair_link_lan_confirm_msg">Tautan pairing mengarah ke server LAN lokal:\n%1$s\n\nLanjutkan menyambungkan kode %2$s?</string>
+    <string name="pair_auto_return_toast">Terhubung! Kembali ke Dasbor GoSosmed…</string>
 </resources>

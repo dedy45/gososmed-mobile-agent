@@ -36,17 +36,44 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 63 = 1.2.22 (STABLE) — Stabilitas ADB (zero-spam notif), Direct Boot guard, Zero-Leak RAM/Bitmap/MediaProjection, Anti-ANR, & Hardening LocalWebServer.
-        versionCode = 63
-        versionName = "1.2.22"
-        val prodWsUrl = "\"wss://api.bamsbung.id/v1/agent/ws\""
-        val devWsUrl = "\"wss://dev-api.bamsbung.id/v1/agent/ws\""
-        buildConfigField("String", "PROD_WS_URL", prodWsUrl)
-        buildConfigField("String", "DEV_WS_URL", devWsUrl)
-        // Zero-Hardcode: Kedua lingkungan disediakan sebagai konstanta resmi.
+        // versionCode 69 = 1.2.23 (STABLE) — Thermal/power leases, honest diagnostics & RAM telemetry, startup GitHub update sync, Option C TWA bridge, Protocol v2, and MediaStager hardening.
+        versionCode = 69
+        versionName = "1.2.23"
+        // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
+        // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
+        // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.
+        fun cfg(prop: String, env: String, defaultValue: String): String =
+            (project.findProperty(prop) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: System.getenv(env)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: defaultValue
+
+        val baseDomain = cfg("gososmed.baseDomain", "GOSOSMED_BASE_DOMAIN", "bamsbung.id")
+        val prodWsUrl = cfg("gososmed.prodWsUrl", "GOSOSMED_PROD_WS_URL", "wss://api.$baseDomain/v1/agent/ws")
+        val devWsUrl = cfg("gososmed.devWsUrl", "GOSOSMED_DEV_WS_URL", "wss://dev-api.$baseDomain/v1/agent/ws")
+        val prodDashboardUrl = cfg("gososmed.prodDashboardUrl", "GOSOSMED_PROD_DASHBOARD_URL", "https://app.$baseDomain/byod")
+        val devDashboardUrl = cfg("gososmed.devDashboardUrl", "GOSOSMED_DEV_DASHBOARD_URL", "https://dev-app.$baseDomain/byod")
+        val prodPairHost = cfg("gososmed.prodPairHost", "GOSOSMED_PROD_PAIR_HOST", "pair.$baseDomain")
+        val devPairHost = cfg("gososmed.devPairHost", "GOSOSMED_DEV_PAIR_HOST", "dev-pair.$baseDomain")
+        val prodTwaPackage = cfg("gososmed.prodTwaPackage", "GOSOSMED_PROD_TWA_PACKAGE", "id.bamsbung.app")
+        val devTwaPackage = cfg("gososmed.devTwaPackage", "GOSOSMED_DEV_TWA_PACKAGE", "id.bamsbung.app.dev")
+
+        fun q(s: String) = "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+        buildConfigField("String", "PROD_WS_URL", q(prodWsUrl))
+        buildConfigField("String", "DEV_WS_URL", q(devWsUrl))
+        buildConfigField("String", "PROD_DASHBOARD_URL", q(prodDashboardUrl))
+        buildConfigField("String", "DEV_DASHBOARD_URL", q(devDashboardUrl))
+        buildConfigField("String", "PROD_PAIR_HOST", q(prodPairHost))
+        buildConfigField("String", "DEV_PAIR_HOST", q(devPairHost))
+        buildConfigField("String", "PROD_TWA_PACKAGE", q(prodTwaPackage))
+        buildConfigField("String", "DEV_TWA_PACKAGE", q(devTwaPackage))
         // Pemilihan lingkungan dikendalikan dinamis oleh SharedPreferences dan toggle UI.
-        buildConfigField("String", "DEFAULT_WS_URL", prodWsUrl)
-        buildConfigField("String", "FALLBACK_WS_URL", devWsUrl)
+        buildConfigField("String", "DEFAULT_WS_URL", q(prodWsUrl))
+        buildConfigField("String", "FALLBACK_WS_URL", q(devWsUrl))
+
+        manifestPlaceholders["prodPairHost"] = prodPairHost
+        manifestPlaceholders["devPairHost"] = devPairHost
+        manifestPlaceholders["prodTwaPackage"] = prodTwaPackage
+        manifestPlaceholders["devTwaPackage"] = devTwaPackage
     }
 
     buildTypes {
@@ -84,6 +111,8 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.activity:activity-ktx:1.9.2")
+    // Chrome Custom Tabs untuk tombol "Buka Dasbor GoSosmed" (proses Chrome terpisah, tanpa WebView).
+    implementation("androidx.browser:browser:1.8.0")
     // OkHttp for outbound WebSocket to the GoSosmed agenthub.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
@@ -144,7 +173,17 @@ dependencies {
     // untuk menembus API tersembunyi Android — trik rapuh yang bisa patah di
     // Android berikutnya. Versi 1.81 DISAMAKAN dengan bcprov yang dibawa
     // libadb supaya tidak ada dua versi BouncyCastle di satu classpath.
-    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
+    // Kunci eksak bcprov/bcutil/bcpkix 1.81 dengan exclude rentang dinamis [1.81,1.82)
+    // di POM BouncyCastle agar Gradle tidak melakukan HEAD maven-metadata.xml di CI
+    // yang memicu HTTP 429 Too Many Requests pada runner GitHub Actions.
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
+    implementation("org.bouncycastle:bcutil-jdk15to18:1.81") {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    }
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81") {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+        exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
+    }
     //
     // P1-1 (Plan 07): unit test JVM pertama (HierarchySerializer/AgentCommand
     // jalur service-null) — dijalankan CI step testDebugUnitTest.

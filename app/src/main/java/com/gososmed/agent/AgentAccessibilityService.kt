@@ -230,11 +230,12 @@ class AgentAccessibilityService : AccessibilityService() {
         fun healthSnapshot(): JSONObject {
             val shell = PrivilegedShellHolder.get()
             val shellStatus = shell.status()
+            val alive = isServiceAlive()
             return JSONObject().apply {
-                put("a11y_alive", isServiceAlive())
-                put("a11y_ready", isReady())
-                put("a11y_os_enabled", appContext?.let { osEnabled(it) } ?: false)
-                put("a11y_blocked", appContext?.let { isRestrictedBlocked(it) } ?: false)
+                put("a11y_alive", alive)
+                put("a11y_ready", if (alive) isReady() else false)
+                put("a11y_os_enabled", if (alive) true else (appContext?.let { osEnabled(it) } ?: false))
+                put("a11y_blocked", if (alive) false else (appContext?.let { isRestrictedBlocked(it) } ?: false))
                 put("adb_available", shellStatus.available)
                 put("adb_connected", shellStatus.connected)
                 put("adb_paired", shellStatus.paired)
@@ -574,60 +575,61 @@ class AgentAccessibilityService : AccessibilityService() {
     private var burstReadsLeft = 0
     private val burstReadRunnable = object : Runnable {
         override fun run() {
-            val listener = pairingDialogListener ?: return
-            val snapshot = capturePairingDialogSnapshot()
-            if (snapshot.hasCode) {
-                try {
-                    listener(snapshot)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "pendengar dialog pairing gagal", t)
+            try {
+                val listener = pairingDialogListener ?: return
+                val snapshot = capturePairingDialogSnapshot()
+                if (snapshot.hasCode) {
+                    try {
+                        listener(snapshot)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "pendengar dialog pairing gagal", t)
+                    }
+                    return
                 }
-                return
-            }
-            if (burstReadsLeft-- > 0) {
-                mainHandler.postDelayed(this, 350L)
+                if (burstReadsLeft-- > 0) {
+                    mainHandler.postDelayed(this, 350L)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "burstReadRunnable error: ${t.message}")
             }
         }
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val type = event?.eventType ?: return
+        try {
+            val type = event?.eventType ?: return
 
-        // Capture toast notifications (Temuan #5, #7, ADR-01)
-        if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
-            ToastTracker.recordEvent(event)
-            return
-        }
-        // Dynamic Anti-Detection Hiding (Bypass deteksi developer/accessibility saat membuka Jenius/banking)
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val windowPkg = event.packageName?.toString().orEmpty()
-            if (windowPkg.isNotEmpty()) {
-                com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
-                    .reconcileAsync(windowPkg, applicationContext)
+            // Capture toast notifications (Temuan #5, #7, ADR-01)
+            if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+                ToastTracker.recordEvent(event)
+                return
             }
+            // Dynamic Anti-Detection Hiding (Bypass deteksi developer/accessibility saat membuka Jenius/banking)
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                val windowPkg = event.packageName?.toString().orEmpty()
+                if (windowPkg.isNotEmpty()) {
+                    com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+                        .reconcileAsync(windowPkg, applicationContext)
+                }
+            }
+
+            val listener = pairingDialogListener ?: return
+            if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            ) {
+                return
+            }
+            val pkg = event.packageName?.toString().orEmpty()
+            if (!isSettingsPackage(pkg)) return
+            val now = SystemClock.uptimeMillis()
+            if (now - lastPairingDialogScanAt < 250L) return
+            lastPairingDialogScanAt = now
+
+            mainHandler.removeCallbacks(burstReadRunnable)
+            burstReadsLeft = 10
+            burstReadRunnable.run()
+        } catch (t: Throwable) {
+            Log.w(TAG, "onAccessibilityEvent error ditangani aman: ${t.message}")
         }
-
-
-        // Hierarki aplikasi target tetap dibaca on-demand. Satu-satunya reaksi
-        // per-event adalah pemindai dialog pairing ADB, dan ia aktif hanya saat
-        // AdbPairingService mendaftarkan listener.
-        val listener = pairingDialogListener ?: return
-        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        ) {
-            return
-        }
-        val pkg = event.packageName?.toString().orEmpty()
-        if (!isSettingsPackage(pkg)) return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastPairingDialogScanAt < 250L) return
-        lastPairingDialogScanAt = now
-
-        // Pemicu burst scan (Shizuku-parity): Saat dialog dibuka, animasi membutuhkan waktu
-        // 200-500ms untuk me-render teks. Menjalankan burst 10x per 350ms menjamin dialog
-        // tertangkap meskipun OS tidak mengirim event lanjutan setelah animasi selesai.
-        mainHandler.removeCallbacks(burstReadRunnable)
-        burstReadsLeft = 10
-        burstReadRunnable.run()
     }
 
     override fun onInterrupt() {
@@ -655,8 +657,20 @@ class AgentAccessibilityService : AccessibilityService() {
                 val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get()
                 if (!shell.status().available) return@thread
                 if (userDisabled) return@thread
-                val cmd = "settings put secure enabled_accessibility_services " +
-                          "com.gososmed.agent/com.gososmed.agent.AgentAccessibilityService && " +
+                val selfComponent = "com.gososmed.agent/com.gososmed.agent.AgentAccessibilityService"
+                val existing = shell.exec("settings get secure enabled_accessibility_services").stdout
+                    .trim()
+                    .takeIf { it.isNotEmpty() && it != "null" }
+                    ?.split(':')
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.toMutableList()
+                    ?: mutableListOf()
+                if (existing.none { it == selfComponent || it == "com.gososmed.agent/.AgentAccessibilityService" }) {
+                    existing.add(selfComponent)
+                }
+                val merged = existing.joinToString(":")
+                val cmd = "settings put secure enabled_accessibility_services '$merged' && " +
                           "settings put secure accessibility_enabled 1"
                 shell.exec(cmd)
             } catch (_: Exception) {}
@@ -697,9 +711,13 @@ class AgentAccessibilityService : AccessibilityService() {
         }
 
         if (roots.isEmpty()) {
-            rootInActiveWindow?.let { root ->
-                val pkg = root.packageName?.toString().orEmpty()
-                if (isSettingsPackage(pkg)) roots.add(root)
+            try {
+                rootInActiveWindow?.let { root ->
+                    val pkg = root.packageName?.toString().orEmpty()
+                    if (isSettingsPackage(pkg)) roots.add(root)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "rootInActiveWindow gagal saat scan dialog pairing", t)
             }
         }
 
@@ -718,11 +736,14 @@ class AgentAccessibilityService : AccessibilityService() {
         depth: Int,
     ) {
         if (depth > 40 || out.size >= 300) return
-        node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add)
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            collectVisibleText(child, out, depth + 1)
-        }
+        try {
+            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add)
+            val count = node.childCount
+            for (i in 0 until count) {
+                val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+                collectVisibleText(child, out, depth + 1)
+            }
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -871,44 +892,60 @@ class AgentAccessibilityService : AccessibilityService() {
             return null to err
         }
         val latch = CountDownLatch(1)
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         var hw: android.hardware.HardwareBuffer? = null
         var colorSpace: android.graphics.ColorSpace? = null
         var error: String? = null
 
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            screenshotExecutor,
-            object : AccessibilityService.TakeScreenshotCallback {
-                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                    hw = screenshot.hardwareBuffer
-                    colorSpace = screenshot.colorSpace
-                    latch.countDown()
-                }
-
-                override fun onFailure(errorCode: Int) {
-                    val codeName = when (errorCode) {
-                        1 -> "ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR"
-                        2 -> "ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS"
-                        3 -> "ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT"
-                        4 -> "ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY"
-                        5 -> "ERROR_TAKE_SCREENSHOT_INVALID_WINDOW"
-                        else -> "UNKNOWN"
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        val buf = screenshot.hardwareBuffer
+                        if (timedOut.get()) {
+                            try { buf.close() } catch (_: Throwable) {}
+                            return
+                        }
+                        hw = buf
+                        colorSpace = screenshot.colorSpace
+                        latch.countDown()
                     }
-                    error = "takeScreenshot failed errorCode=$errorCode ($codeName)"
-                    Log.e(TAG, "captureScreenBitmap onFailure: $error")
-                    latch.countDown()
+
+                    override fun onFailure(errorCode: Int) {
+                        val codeName = when (errorCode) {
+                            1 -> "ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR"
+                            2 -> "ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS"
+                            3 -> "ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT"
+                            4 -> "ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY"
+                            5 -> "ERROR_TAKE_SCREENSHOT_INVALID_WINDOW"
+                            else -> "UNKNOWN"
+                        }
+                        error = "takeScreenshot failed errorCode=$errorCode ($codeName)"
+                        Log.e(TAG, "captureScreenBitmap onFailure: $error")
+                        latch.countDown()
+                    }
                 }
-            }
-        )
+            )
+        } catch (t: Throwable) {
+            val err = "takeScreenshot rejected: ${t.javaClass.simpleName}: ${t.message}"
+            Log.e(TAG, "captureScreenBitmap failed: $err")
+            return null to err
+        }
 
         try {
             val completed = latch.await(4, TimeUnit.SECONDS)
             if (!completed) {
+                timedOut.set(true)
+                try { hw?.close() } catch (_: Throwable) {}
                 val err = "screenshot latch await timed out after 4s"
                 Log.e(TAG, "captureScreenBitmap failed: $err")
                 return null to err
             }
         } catch (e: InterruptedException) {
+            timedOut.set(true)
+            try { hw?.close() } catch (_: Throwable) {}
             Thread.currentThread().interrupt()
             val err = "interrupted waiting for screenshot latch"
             Log.e(TAG, "captureScreenBitmap failed: $err")
@@ -1173,8 +1210,8 @@ class AgentAccessibilityService : AccessibilityService() {
      */
     fun setText(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
-        val node = findNode(root) { it.isEditable }
-            ?: findNode(root) { it.isFocused && it.isEditable }
+        val node = findNode(root) { it.isFocused && it.isEditable }
+            ?: findNode(root) { it.isEditable }
             ?: return false
         val bundle = Bundle()
         bundle.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -1303,10 +1340,20 @@ class AgentAccessibilityService : AccessibilityService() {
      * `am start` bisa exit 0 padahal activity ditolak, jadi bukti tetap
      * diambil dari foreground yang sesungguhnya.
      */
+    private fun isSafeAndroidComponentToken(token: String): Boolean =
+        token.isNotEmpty() && token.matches(Regex("^[a-zA-Z0-9._$]+$"))
+
     private fun startAppShell(packageName: String, activity: String?): String? {
+        if (!isSafeAndroidComponentToken(packageName)) {
+            return "invalid_package_name"
+        }
         val shell = PrivilegedShellHolder.get()
         val target = if (!activity.isNullOrEmpty()) {
-            "-n $packageName/${expandActivityName(packageName, activity)}"
+            val expanded = expandActivityName(packageName, activity)
+            if (!isSafeAndroidComponentToken(expanded)) {
+                return "invalid_activity_name"
+            }
+            "-n $packageName/$expanded"
         } else {
             null
         }
@@ -1471,9 +1518,9 @@ class AgentAccessibilityService : AccessibilityService() {
      * ketimbang percaya reset yang tidak pernah terjadi.
      */
     fun killAppMode(packageName: String): String {
-        // v0.9.0 — dengan transport shell, force-stop yang SEBENARNYA bisa
-        // dilakukan. Ini syarat kondisi awal deterministik: harvest tidak lagi
-        // mendarat di layar sisa sesi sebelumnya (feed, dialog, story viewer).
+        if (!isSafeAndroidComponentToken(packageName)) {
+            return "invalid_package"
+        }
         val shell = PrivilegedShellHolder.get()
         if (shell.status().available) {
             val res = shell.exec("am force-stop $packageName")
@@ -1821,12 +1868,15 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun findNode(
         root: AccessibilityNodeInfo,
+        depth: Int = 0,
         predicate: (AccessibilityNodeInfo) -> Boolean
     ): AccessibilityNodeInfo? {
+        if (depth > 50) return null
         if (predicate(root)) return root
-        for (i in 0 until root.childCount) {
-            val child = root.getChild(i) ?: continue
-            findNode(child, predicate)?.let { return it }
+        val count = try { root.childCount } catch (_: Throwable) { 0 }
+        for (i in 0 until count) {
+            val child = try { root.getChild(i) } catch (_: Throwable) { null } ?: continue
+            findNode(child, depth + 1, predicate)?.let { return it }
         }
         return null
     }

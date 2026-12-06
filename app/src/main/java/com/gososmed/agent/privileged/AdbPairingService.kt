@@ -170,6 +170,7 @@ class AdbPairingService : Service() {
     }
 
     private fun startSession(reset: Boolean) {
+        stopping = false
         // Generasi baru membuat hasil thread lama dibuang; pairing bisa lambat
         // dan tidak boleh menimpa state sesi yang sudah dimulai ulang.
         sessionGeneration++
@@ -296,6 +297,9 @@ class AdbPairingService : Service() {
             val signature = "$port:$pendingCode"
             if (signature != lastAutoAttempt) {
                 lastAutoAttempt = signature
+                stage = Stage.WORKING
+                stopPortDiscovery()
+                AgentAccessibilityService.setPairingDialogListener(null)
                 publish(
                     "✓ Port ($port) & kode terbaca otomatis — memasangkan…",
                     Color.parseColor("#4ADE80"),
@@ -340,13 +344,17 @@ class AdbPairingService : Service() {
         // Gunakan port dari dialog jika ada, atau gunakan discoveredPort dari mDNS
         val port = if (snapshot.hasPort) snapshot.port else discoveredPort
         if (port <= 0) {
-            Log.i(TAG, "Kode pairing ($code) terbaca dari dialog, menunggu port mDNS...")
+            Log.i(TAG, "Kode pairing terbaca dari dialog, menunggu port mDNS...")
             return
         }
 
         val signature = "$port:$code"
         if (signature == lastAutoAttempt) return
         lastAutoAttempt = signature
+        discoveredPort = port
+        stage = Stage.WORKING
+        stopPortDiscovery()
+        AgentAccessibilityService.setPairingDialogListener(null)
 
         publish(
             "✓ Port ($port) & kode terbaca otomatis — memasangkan…",
@@ -386,8 +394,11 @@ class AdbPairingService : Service() {
             )
             return
         }
-        if (portHint > 0) onPortDiscovered(portHint, source)
-        if (!discoveryRunning) startPortDiscovery()
+        if (portHint > 0) {
+            discoveredPort = portHint
+        } else if (!discoveryRunning) {
+            startPortDiscovery()
+        }
 
         val generation = sessionGeneration
         Thread({
@@ -420,6 +431,8 @@ class AdbPairingService : Service() {
         if (pairingInFlight) return
         pairingInFlight = true
         stage = Stage.WORKING
+        stopPortDiscovery()
+        AgentAccessibilityService.setPairingDialogListener(null)
         notificationAllowsRetry = false
         val generation = sessionGeneration
 
@@ -491,6 +504,7 @@ class AdbPairingService : Service() {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(displayTitle)
             .setContentText(statusText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setOngoing(stage != Stage.RESULT)
             .setAutoCancel(stage == Stage.RESULT)
@@ -536,6 +550,7 @@ class AdbPairingService : Service() {
             Stage.WORKING -> Unit
 
             Stage.RESULT -> {
+                builder.setDeleteIntent(stopServicePendingIntent())
                 if (notificationAllowsRetry) {
                     builder.addAction(
                         NotificationCompat.Action.Builder(
@@ -567,8 +582,17 @@ class AdbPairingService : Service() {
 
     private fun stopAction(): NotificationCompat.Action {
         return NotificationCompat.Action.Builder(
-            null, "Batal", servicePendingIntent(1, ACTION_STOP, false)
+            null, "Batal", stopServicePendingIntent()
         ).build()
+    }
+
+    private fun stopServicePendingIntent(): PendingIntent {
+        return PendingIntent.getService(
+            this,
+            1,
+            Intent(this, AdbPairingService::class.java).apply { action = ACTION_STOP },
+            immutableFlags()
+        )
     }
 
     private fun servicePendingIntent(requestCode: Int, action: String, mutable: Boolean): PendingIntent {
@@ -729,6 +753,10 @@ class AdbPairingService : Service() {
         discoveredPort = -1
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
+        }
+        try {
+            NotificationManagerCompat.from(this).cancel(NOTIF_ID)
         } catch (_: Throwable) {
         }
         stopSelf()

@@ -98,8 +98,9 @@ object MutationGuard {
      * Releases exclusive mutation lock.
      */
     fun releaseMutation(requestId: String, currentTimeMs: Long = System.currentTimeMillis()) {
-        activeMutationRequestId.compareAndSet(requestId, null)
-        lastMutationCompletedAtMs.set(currentTimeMs)
+        if (activeMutationRequestId.compareAndSet(requestId, null)) {
+            lastMutationCompletedAtMs.set(currentTimeMs)
+        }
     }
 
     /**

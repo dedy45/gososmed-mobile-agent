@@ -98,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pairCodeEt: EditText
     private lateinit var connectBtn: Button
     private lateinit var disconnectBtn: Button
+    private lateinit var openDashboardBtn: Button
     private lateinit var dumpBtn: Button
     private lateinit var packageBtn: Button
     private lateinit var backBtn: Button
@@ -121,6 +122,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvTelemetryNetwork: TextView
     private lateinit var btnEchoTest: Button
     private lateinit var btnScanQr: Button
+    private lateinit var tvUpdateStatus: TextView
+    private lateinit var btnCheckUpdate: Button
+    private lateinit var btnDownloadUpdate: Button
+    private val updateCheckInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Health check (tab Diagnostik)
     private lateinit var tvHealthSummary: TextView
@@ -136,6 +141,10 @@ class MainActivity : AppCompatActivity() {
     // Mode Server (Layar Redup & Anti-Lockscreen)
     private lateinit var switchServerMode: MaterialSwitch
     private lateinit var switchGlobalDim: MaterialSwitch
+    private lateinit var permImeTv: TextView
+    private lateinit var switchVirtualKeyboard: MaterialSwitch
+    private lateinit var imeSettingsBtn: Button
+    private var suppressImeSwitchListener = false
     private lateinit var serverModeOverlay: View
     private lateinit var serverClockTv: TextView
     private lateinit var serverStatusTv: TextView
@@ -158,13 +167,13 @@ class MainActivity : AppCompatActivity() {
             com.gososmed.agent.capture.LocalWebServer.start(
                 port = com.gososmed.agent.capture.LocalWebServer.DEFAULT_PORT,
                 hostIp = localIp,
-                context = applicationContext
+                context = applicationContext,
+                source = com.gososmed.agent.capture.LocalWebServer.StartSource.MANUAL_SWITCH
             )
-            applyRemoteState(true)
+            syncRemoteControllerUi()
             toast("Remote Controller aktif (Port 8765)")
         } else {
-            switchRemoteController.isChecked = false
-            applyRemoteState(false)
+            syncRemoteControllerUi()
             toast("Izin tangkapan layar dibatalkan")
         }
     }
@@ -213,7 +222,17 @@ class MainActivity : AppCompatActivity() {
     private val logListener: (AgentLog.Entry) -> Unit = { entry ->
         if (!isFinishing && !isDestroyed) runOnUiThread { appendLogEntry(entry) }
     }
+    private val localServerUiListener: () -> Unit = {
+        if (!isFinishing && !isDestroyed) runOnUiThread { syncRemoteControllerUi() }
+    }
+    private val telemetryExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gososmed-ui-telemetry").apply { isDaemon = true }
+    }
+    @Volatile
     private var updateClientInitialized = false
+    private var suppressRemoteSwitchListener = false
+    private var suppressGlobalDimListener = false
+    private val healthCheckInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val updateHttpClient: okhttp3.OkHttpClient by lazy {
         updateClientInitialized = true
         okhttp3.OkHttpClient.Builder()
@@ -222,16 +241,32 @@ class MainActivity : AppCompatActivity() {
             .build()
     }
 
+    private data class PendingReturn(
+        val pairingCode: String,
+        val returnUrl: String,
+        val twaPackage: String,
+        val preservePlayTwa: Boolean,
+        val expiresAtMs: Long
+    )
+
+    @Volatile
+    private var pendingReturn: PendingReturn? = null
+
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val status = intent?.getStringExtra(AgentForegroundService.EXTRA_STATUS) ?: return
             val rejected = intent.getBooleanExtra(AgentForegroundService.EXTRA_REJECTED, false)
+            val pairedCode = intent.getStringExtra(AgentForegroundService.EXTRA_PAIRED_CODE).orEmpty()
             lastStatus = status
             runOnUiThread {
                 if (rejected) {
+                    pendingReturn = null
                     pairTv.text = "Kode pairing ditolak atau kedaluwarsa.\nTerbitkan kode baru di dasbor GoSosmed, lalu coba lagi."
                 }
                 refreshStatus()
+                if (!rejected && status.contains("paired")) {
+                    maybeConsumePendingReturn(pairedCode.ifEmpty { AgentForegroundService.lastPairedCode })
+                }
             }
         }
     }
@@ -353,7 +388,6 @@ class MainActivity : AppCompatActivity() {
             AppCompatDelegate.setApplicationLocales(
                 LocaleListCompat.forLanguageTags(localeTag)
             )
-            recreate()
         }
         logTv = findViewById(R.id.logTv)
         logScroll = findViewById(R.id.logScroll)
@@ -365,6 +399,7 @@ class MainActivity : AppCompatActivity() {
         pairCodeEt = findViewById(R.id.pairCodeEt)
         connectBtn = findViewById(R.id.connectBtn)
         disconnectBtn = findViewById(R.id.disconnectBtn)
+        openDashboardBtn = findViewById(R.id.openDashboardBtn)
         dumpBtn = findViewById(R.id.dumpBtn)
         packageBtn = findViewById(R.id.packageBtn)
         backBtn = findViewById(R.id.backBtn)
@@ -420,6 +455,13 @@ class MainActivity : AppCompatActivity() {
         serverStatusTv = findViewById(R.id.serverStatusTv)
         serverInfoTv = findViewById(R.id.serverInfoTv)
 
+        // Update Card (Setup tab)
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        btnDownloadUpdate = findViewById(R.id.btnDownloadUpdate)
+        btnCheckUpdate.setOnClickListener { checkUpdateNow(silent = false) }
+        btnDownloadUpdate.setOnClickListener { openApkDownload() }
+
         // Remote Controller
         switchRemoteController = findViewById(R.id.switchRemoteController)
         tvRemoteSubtitle = findViewById(R.id.tvRemoteSubtitle)
@@ -439,18 +481,28 @@ class MainActivity : AppCompatActivity() {
         com.gososmed.agent.headless.DisplayPowerManager.ensureJarDeployed(applicationContext)
         setupServerMode()
         setupGlobalDim()
+        setupVirtualKeyboardCard()
         setupRemoteControllerSwitch()
         // SECURITY: the local server is NOT started here. It is started only when
         // the user turns the Remote Controller switch ON and grants MediaProjection,
         // so the LAN viewer is never reachable while the app merely sits open.
         setupOemCard()
         refreshUpdateState()
+        checkUpdateNow(silent = true)
 
         setupTabs()
 
         versionTv.text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-        // Mode debug: tap 7× pada versi (pola developer options).
+        // Ketuk badge versi -> langsung cek/tampilkan status update (tidak pernah memicu Mode Debug).
         versionTv.setOnClickListener {
+            showVersionUpdateDialog()
+        }
+        versionTv.setOnLongClickListener {
+            checkUpdateNow(silent = false)
+            true
+        }
+        // Pintu pengembang tersembunyi dipindah ke info perangkat (7x tap) agar badge versi tidak rancu.
+        deviceInfoTv.setOnClickListener {
             versionTapCount++
             if (versionTapCount >= 7) {
                 debugSection.visibility =
@@ -459,8 +511,8 @@ class MainActivity : AppCompatActivity() {
                 if (debugSection.visibility == View.VISIBLE && wsUrlEt.text.isEmpty()) {
                     loadWsUrl().takeIf { it.isNotEmpty() }?.let { wsUrlEt.setText(it) }
                 }
-            } else {
-                showVersionUpdateDialog()
+            } else if (versionTapCount >= 4) {
+                toast("${7 - versionTapCount}x -> ${getString(R.string.debug_mode_title)}")
             }
         }
 
@@ -470,6 +522,7 @@ class MainActivity : AppCompatActivity() {
 
         connectBtn.setOnClickListener { connectWs() }
         disconnectBtn.setOnClickListener { disconnectWs() }
+        openDashboardBtn.setOnClickListener { openDashboardForCurrentEnv() }
         dumpBtn.setOnClickListener { Thread { AgentLog.event(runDump()) }.start() }
         packageBtn.setOnClickListener { Thread { AgentLog.event(runPackage()) }.start() }
         backBtn.setOnClickListener { doGlobal { it.pressBack() } }
@@ -483,7 +536,12 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= 33 && !AgentAccessibilityService.isEnabled()) {
                 Toast.makeText(this, getString(R.string.hint_a11y_blocked_toast), Toast.LENGTH_LONG).show()
             }
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (t: Throwable) {
+                toast("Tidak bisa membuka Setelan Aksesibilitas: ${t.message}")
+                AgentLog.event("openA11yBtn gagal: ${t.message}")
+            }
         }
         openA11yBtn.setOnLongClickListener {
             showRestrictedSettingsGuideDialog()
@@ -525,26 +583,26 @@ class MainActivity : AppCompatActivity() {
         val latest = AgentUpdateState.latestVersion
         val hasUpdate = latest.isNotEmpty() && AgentUpdateState.isNewer(current)
         val msg = buildString {
-            append("Versi Terpasang: v$current (${BuildConfig.VERSION_CODE})\n")
+            append(getString(R.string.update_installed_format, current, BuildConfig.VERSION_CODE)).append("\n")
             if (hasUpdate) {
-                append("Status: Tersedia Pembaruan v$latest ✨")
+                append(getString(R.string.update_status_available, latest))
             } else if (latest.isNotEmpty()) {
-                append("Status: Aplikasi Sudah Versi Terbaru ✓")
+                append(getString(R.string.update_status_latest))
             } else {
-                append("Status: Belum Memeriksa Pembaruan")
+                append(getString(R.string.update_status_unchecked))
             }
         }
 
         val builder = MaterialAlertDialogBuilder(this)
-            .setTitle("Versi & Pembaruan GoSosmed")
+            .setTitle(R.string.update_dialog_title)
             .setMessage(msg)
-            .setPositiveButton("Cek Update") { _, _ ->
-                checkUpdateNow()
+            .setPositiveButton(R.string.btn_check_update) { _, _ ->
+                checkUpdateNow(silent = false)
             }
-            .setNegativeButton("Tutup", null)
+            .setNegativeButton(R.string.btn_close, null)
 
         if (hasUpdate && AgentUpdateState.apkUrl.isNotEmpty()) {
-            builder.setNeutralButton("Unduh Update") { _, _ ->
+            builder.setNeutralButton(R.string.btn_download_update) { _, _ ->
                 openApkDownload()
             }
         }
@@ -553,113 +611,135 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshUpdateState() {
         val current = BuildConfig.VERSION_NAME
+        val latest = AgentUpdateState.latestVersion
         val hasUpdate = AgentUpdateState.isNewer(current)
         versionTv.text = if (hasUpdate) {
             "v$current (Update ✨)"
         } else {
             "v$current (${BuildConfig.VERSION_CODE})"
         }
+        if (::tvUpdateStatus.isInitialized) {
+            val includePre = AgentUpdateState.shouldIncludePrereleases(
+                currentVersion = current,
+                isDebugBuild = BuildConfig.DEBUG,
+                wsUrl = loadWsUrl(),
+                wsEnv = prefs().getString("ws_env", "").orEmpty()
+            )
+            val channelText = getString(if (includePre) R.string.update_channel_dev else R.string.update_channel_stable)
+            val syncLine = when {
+                updateCheckInFlight.get() -> getString(R.string.update_checking)
+                hasUpdate -> getString(R.string.update_status_available, latest)
+                latest.isNotEmpty() -> "${getString(R.string.update_status_latest)} (GitHub: v$latest)"
+                AgentUpdateState.lastError.isNotEmpty() -> "Status: Gagal sinkron (${AgentUpdateState.lastError})"
+                else -> getString(R.string.update_status_unchecked)
+            }
+            tvUpdateStatus.text = "Versi: v$current (${BuildConfig.VERSION_CODE}) • $channelText\n$syncLine"
+            btnDownloadUpdate.visibility = if (hasUpdate && AgentUpdateState.apkUrl.isNotEmpty()) View.VISIBLE else View.GONE
+        }
     }
 
-    private fun checkUpdateNow() {
-        toast("Memeriksa pembaruan...")
+    private fun checkUpdateNow(silent: Boolean = false) {
+        if (!updateCheckInFlight.compareAndSet(false, true)) {
+            if (!silent) toast(getString(R.string.update_checking))
+            return
+        }
+        if (::btnCheckUpdate.isInitialized) {
+            btnCheckUpdate.isEnabled = false
+        }
+        refreshUpdateState()
+        if (!silent) {
+            toast(getString(R.string.update_checking))
+        }
         Thread {
             try {
                 val userAgent = "GoSosmedAgent/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
-                val releasesUrl = "https://api.github.com/repos/dedy45/gososmed-mobile-agent/releases?per_page=5"
-                val req = okhttp3.Request.Builder()
-                    .url(releasesUrl)
+                val current = BuildConfig.VERSION_NAME
+                val includePre = AgentUpdateState.shouldIncludePrereleases(
+                    currentVersion = current,
+                    isDebugBuild = BuildConfig.DEBUG,
+                    wsUrl = loadWsUrl(),
+                    wsEnv = prefs().getString("ws_env", "").orEmpty()
+                )
+
+                var candidate: AgentUpdateState.ReleaseCandidate? = null
+                val apiReq = okhttp3.Request.Builder()
+                    .url(AgentUpdateState.GITHUB_RELEASES_API_URL)
                     .header("Accept", "application/vnd.github+json")
                     .header("User-Agent", userAgent)
                     .build()
 
-                var bestTag = ""
-                var bestApk = ""
-                val current = BuildConfig.VERSION_NAME
-                val isCurrentDev = current.contains("-dev")
-
-                val resp = updateHttpClient.newCall(req).execute()
-                resp.use { r ->
-                    if (r.isSuccessful) {
-                        val body = r.body?.string().orEmpty()
-                        val array = org.json.JSONArray(body)
-                        for (i in 0 until array.length()) {
-                            val rel = array.getJSONObject(i)
-                            if (rel.optBoolean("draft", false)) continue
-                            val isPre = rel.optBoolean("prerelease", false)
-                            val tag = rel.optString("tag_name", "").removePrefix("v")
-                            if (tag.isEmpty()) continue
-
-                            var apkUrl = ""
-                            val assets = rel.optJSONArray("assets")
-                            if (assets != null) {
-                                for (j in 0 until assets.length()) {
-                                    val a = assets.getJSONObject(j)
-                                    if (a.optString("name", "").endsWith(".apk")) {
-                                        apkUrl = a.optString("browser_download_url", "")
-                                        break
-                                    }
-                                }
-                            }
-
-                            if (AgentUpdateState.compareVersions(tag, current) > 0) {
-                                if (!isCurrentDev && isPre && bestTag.isNotEmpty()) {
-                                    continue
-                                }
-                                bestTag = tag
-                                bestApk = apkUrl
-                                if (!isPre) break
-                            } else if (bestTag.isEmpty()) {
-                                bestTag = tag
-                                bestApk = apkUrl
-                            }
+                var fallbackNeeded = false
+                try {
+                    updateHttpClient.newCall(apiReq).execute().use { r ->
+                        if (r.isSuccessful) {
+                            val body = r.body?.string().orEmpty()
+                            candidate = AgentUpdateState.selectBestRelease(body, includePre)
+                        } else if (r.code == 403 || r.code == 429 || r.code == 404) {
+                            fallbackNeeded = true
+                        } else {
+                            throw IllegalStateException("GitHub HTTP ${r.code}")
                         }
-                    } else if (r.code == 404 || r.code == 403) {
-                        val latestReq = okhttp3.Request.Builder()
-                            .url("https://api.github.com/repos/dedy45/gososmed-mobile-agent/releases/latest")
-                            .header("Accept", "application/vnd.github+json")
-                            .header("User-Agent", userAgent)
-                            .build()
-                        updateHttpClient.newCall(latestReq).execute().use { lr ->
-                            if (!lr.isSuccessful) throw IllegalStateException("GitHub HTTP ${lr.code}")
-                            val json = org.json.JSONObject(lr.body?.string().orEmpty())
-                            bestTag = json.optString("tag_name", "").removePrefix("v")
-                            val assets = json.optJSONArray("assets")
-                            if (assets != null) {
-                                for (i in 0 until assets.length()) {
-                                    val a = assets.getJSONObject(i)
-                                    if (a.optString("name", "").endsWith(".apk")) {
-                                        bestApk = a.optString("browser_download_url", "")
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        throw IllegalStateException("GitHub HTTP ${r.code}")
+                    }
+                } catch (e: Exception) {
+                    if (e is IllegalStateException && e.message?.startsWith("GitHub HTTP ") == true) {
+                        throw e
+                    }
+                    fallbackNeeded = true
+                }
+
+                if (fallbackNeeded || candidate == null) {
+                    val atomReq = okhttp3.Request.Builder()
+                        .url(AgentUpdateState.GITHUB_RELEASES_ATOM_URL)
+                        .header("Accept", "application/atom+xml, application/xml, text/xml")
+                        .header("User-Agent", userAgent)
+                        .build()
+                    updateHttpClient.newCall(atomReq).execute().use { lr ->
+                        if (!lr.isSuccessful) throw IllegalStateException("GitHub Atom HTTP ${lr.code}")
+                        val atomXml = lr.body?.string().orEmpty()
+                        candidate = AgentUpdateState.selectBestReleaseFromAtom(atomXml, includePre)
                     }
                 }
 
-                if (bestTag.isNotEmpty()) {
-                    AgentUpdateState.latestVersion = bestTag
-                    if (bestApk.isNotEmpty()) AgentUpdateState.apkUrl = bestApk
-                    AgentUpdateState.checkedAt = System.currentTimeMillis()
+                val resolved = candidate
+                if (resolved != null) {
+                    AgentUpdateState.latestVersion = resolved.version
+                    AgentUpdateState.apkUrl = resolved.apkUrl
+                    AgentUpdateState.latestIsPrerelease = resolved.isPrerelease
                 }
+                AgentUpdateState.checkedAt = System.currentTimeMillis()
+                AgentUpdateState.lastError = ""
+
                 val msg = if (AgentUpdateState.isNewer(current)) {
                     "Update tersedia: v${AgentUpdateState.latestVersion}"
                 } else {
-                    "Sudah versi terbaru (v$current)"
+                    val synced = AgentUpdateState.latestVersion.ifEmpty { current }
+                    "Sudah versi terbaru (GitHub: v$synced)"
                 }
                 runOnUiThread {
-                    refreshUpdateState()
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    AgentLog.event("cek update: $msg")
-                    showVersionUpdateDialog()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    AgentLog.event("cek update${if (silent) " otomatis" else ""}: $msg")
+                    if (!silent) {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        showVersionUpdateDialog()
+                    }
                 }
             } catch (e: Exception) {
+                AgentUpdateState.lastError = e.message ?: e.javaClass.simpleName
                 runOnUiThread {
-                    toast("Gagal cek update: ${e.message}")
-                    AgentLog.event("cek update gagal: ${e.message}")
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    AgentLog.event("cek update gagal: ${AgentUpdateState.lastError}")
+                    if (!silent) {
+                        toast("Gagal cek update: ${AgentUpdateState.lastError}")
+                    }
+                }
+            } finally {
+                updateCheckInFlight.set(false)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (::btnCheckUpdate.isInitialized) {
+                        btnCheckUpdate.isEnabled = true
+                    }
+                    refreshUpdateState()
                 }
             }
         }.start()
@@ -667,7 +747,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun openApkDownload() {
         val url = AgentUpdateState.apkUrl
-        if (url.isEmpty()) return
+        if (url.isEmpty()) {
+            toast("Tautan unduhan APK belum tersedia — tekan Cek Update terlebih dahulu")
+            return
+        }
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (e: Exception) {
@@ -695,7 +778,7 @@ class MainActivity : AppCompatActivity() {
 
                 <b>🔒 PRIVACY POLICY &amp; SECURITY GUARANTEE</b><br/>
                 • <b>Zero Password Theft:</b> All password inputs are automatically redacted to [REDACTED]. Credentials are never read or stored.<br/>
-                • <b>Gallery Isolation:</b> Scoped Storage strictly restricts media staging to prefixes (gosmed_*, reel_*). Personal photos and camera media are 100% protected.<br/>
+                • <b>Gallery Isolation:</b> Scoped Storage strictly restricts media staging to prefixes (gosmed_*, gososmed_*, reel_*, staged_*, post_*). Personal photos and camera media are 100% protected.<br/>
                 • <b>Shell Security Guard:</b> Local ADB shell blocks destructive binaries and dangerous command patterns via <code>PrivilegedShell.BLOCKED_BINARIES</code> and <code>BLOCKED_PATTERNS</code> (reboot, dd, mkfs, su, fastboot, partition wipes).<br/><br/>
 
                 <b>📜 TERMS OF SERVICE (ToS)</b><br/>
@@ -717,7 +800,7 @@ class MainActivity : AppCompatActivity() {
 
                 <b>🔒 KEBIJAKAN PRIVASI &amp; ANTI-SPYWARE</b><br/>
                 • <b>Anti-Keylogger:</b> Seluruh input password diredaksi otomatis menjadi [REDACTED]. Kredensial tidak pernah dibaca atau disimpan.<br/>
-                • <b>Proteksi Galeri Pribadi:</b> Hanya mengelola file staging (gosmed_*, reel_*). Foto &amp; video pribadi kamera 100% aman dan tidak pernah disentuh.<br/>
+                • <b>Proteksi Galeri Pribadi:</b> Hanya mengelola file staging (gosmed_*, gososmed_*, reel_*, staged_*, post_*). Foto &amp; video pribadi kamera 100% aman dan tidak pernah disentuh.<br/>
                 • <b>Penjaga Keamanan Shell:</b> Shell ADB lokal memblokir biner dan pola perintah destruktif melalui <code>PrivilegedShell.BLOCKED_BINARIES</code> dan <code>BLOCKED_PATTERNS</code> (reboot, dd, mkfs, su, fastboot, hapus partisi).<br/><br/>
 
                 <b>📜 KETENTUAN LAYANAN (TERMS OF SERVICE)</b><br/>
@@ -760,6 +843,7 @@ class MainActivity : AppCompatActivity() {
         menu.add(0, 3, 3, if (isEn) "📜 Terms of Service" else "📜 Ketentuan Layanan (ToS)")
         menu.add(0, 4, 4, if (isEn) "⭐ License & GitHub Release" else "⭐ Lisensi & Verifikasi GitHub")
         menu.add(0, 5, 5, if (isEn) "🛡️ Complete Trust Center" else "🛡️ Pusat Kepercayaan Lengkap")
+        menu.add(0, 6, 6, getString(R.string.menu_check_update))
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -768,6 +852,7 @@ class MainActivity : AppCompatActivity() {
                 3 -> showTermsOfServiceDialog(isEn)
                 4 -> openGitHubRepository(isEn)
                 5 -> showTrustAndLegalDialog()
+                6 -> showVersionUpdateDialog()
             }
             true
         }
@@ -806,14 +891,14 @@ class MainActivity : AppCompatActivity() {
             """
                 <b>Privacy Policy &amp; Security Guarantee:</b><br/><br/>
                 1. <b>Zero Password Theft:</b> All password inputs are automatically redacted to <code>[REDACTED]</code>. Credentials are never read or stored.<br/><br/>
-                2. <b>Gallery Isolation:</b> Scoped Storage strictly restricts media staging to prefixes (<code>gosmed_*</code>, <code>reel_*</code>). Personal photos and camera media are 100% protected.<br/><br/>
+                2. <b>Gallery Isolation:</b> Scoped Storage strictly restricts media staging to prefixes (<code>gosmed_*</code>, <code>gososmed_*</code>, <code>reel_*</code>, <code>staged_*</code>, <code>post_*</code>). Personal photos and camera media are 100% protected.<br/><br/>
                 3. <b>Shell Security Guard:</b> Local ADB shell blocks destructive binaries and dangerous command patterns via <code>PrivilegedShell.BLOCKED_BINARIES</code> and <code>BLOCKED_PATTERNS</code> (reboot, dd, mkfs, su, fastboot, partition wipes).
             """.trimIndent()
         } else {
             """
                 <b>Kebijakan Privasi &amp; Komitmen Keamanan:</b><br/><br/>
                 1. <b>Anti-Keylogger (Zero Password Theft):</b> Seluruh input password diredaksi otomatis menjadi <code>[REDACTED]</code>. Kredensial akun tidak pernah dibaca atau disimpan.<br/><br/>
-                2. <b>Isolasi Galeri Pribadi (Scoped Storage Guard):</b> Aplikasi hanya mengelola berkas staging dengan awalan <code>gosmed_*</code> dan <code>reel_*</code>. Foto &amp; video pribadi kamera 100% aman.<br/><br/>
+                2. <b>Isolasi Galeri Pribadi (Scoped Storage Guard):</b> Aplikasi hanya mengelola berkas staging dengan awalan <code>gosmed_*</code>, <code>gososmed_*</code>, <code>reel_*</code>, <code>staged_*</code>, dan <code>post_*</code>. Foto &amp; video pribadi kamera 100% aman.<br/><br/>
                 3. <b>Penjaga Keamanan Shell:</b> Shell ADB lokal memblokir biner dan pola perintah destruktif melalui <code>PrivilegedShell.BLOCKED_BINARIES</code> dan <code>BLOCKED_PATTERNS</code> (reboot, dd, mkfs, su, fastboot, hapus partisi).
             """.trimIndent()
         }
@@ -887,9 +972,9 @@ class MainActivity : AppCompatActivity() {
         panelDiagnostik.visibility = if (index == 2) View.VISIBLE else View.GONE
         panelLog.visibility = if (index == 3) View.VISIBLE else View.GONE
 
-        // Tab Diagnostik selalu menampilkan kondisi terkini saat dibuka.
+        // Tab Diagnostik selalu menampilkan kondisi terkini saat dibuka (tanpa memaksa reconnect ADB).
         if (index == 2) {
-            try { refreshHealthCheck() } catch (_: Throwable) {}
+            try { refreshHealthCheck(attemptReconnect = false) } catch (_: Throwable) {}
         }
 
         // Update Bottom Nav Bar Visual State (1: Beranda, 2: Setup, 3: Diagnostik, 4: Log)
@@ -1039,14 +1124,14 @@ class MainActivity : AppCompatActivity() {
         val isModernAndroid = Build.VERSION.SDK_INT >= 33
 
         if (a11y) {
-            permA11yTv.text = "${getString(R.string.step_1_title)} — AKTIF ✓"
+            permA11yTv.text = "${getString(R.string.step_1_title)} — ${getString(R.string.status_active_short)}"
             openA11yBtn.isEnabled = false
             openA11yBtn.text = getString(R.string.btn_already_active)
             openAppInfoBtn.visibility = View.GONE
             restrictedGuideLayout.visibility = View.GONE
         } else {
             val a11yBlocked = AgentAccessibilityService.isRestrictedBlocked(this)
-            val a11yStatus = if (a11yBlocked) getString(R.string.status_a11y_blocked) else "BELUM AKTIF"
+            val a11yStatus = if (a11yBlocked) getString(R.string.status_a11y_blocked) else getString(R.string.status_inactive_short)
             permA11yTv.text = "${getString(R.string.step_1_title)} — $a11yStatus"
             openA11yBtn.isEnabled = true
             openA11yBtn.text = getString(if (isModernAndroid) R.string.btn_activate_a11y else R.string.btn_activate)
@@ -1062,40 +1147,33 @@ class MainActivity : AppCompatActivity() {
         // Baterai: cek nyata ke sistem (bukan tebakan).
         val pm = getSystemService(PowerManager::class.java)
         val batteryFree = pm?.isIgnoringBatteryOptimizations(packageName) == true
-        permBatteryTv.text = "${getString(R.string.battery_title)} — ${if (batteryFree) "AKTIF ✓" else "BELUM"}"
+        permBatteryTv.text = "${getString(R.string.battery_title)} — ${getString(if (batteryFree) R.string.status_active_short else R.string.status_not_yet_short)}"
         batteryBtn.isEnabled = !batteryFree
         batteryBtn.text = getString(if (batteryFree) R.string.btn_already_exempt else R.string.btn_exempt)
 
         // Notifikasi: wajib hanya di Android 13+.
         val notifGranted = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        permNotifTv.text = "${getString(R.string.notif_title)} — ${if (notifGranted) "AKTIF ✓" else "BELUM"}"
+        permNotifTv.text = "${getString(R.string.notif_title)} — ${getString(if (notifGranted) R.string.status_active_short else R.string.status_not_yet_short)}"
         notifBtn.isEnabled = !notifGranted
         notifBtn.text = getString(if (notifGranted) R.string.btn_already_active else R.string.btn_allow)
 
         // v0.9.0 — Langkah 2 (WAJIB): izin overlay / Background Activity Launch.
         val overlayOk = AgentOverlay.canDraw(this)
-        permOverlayTv.text = "${getString(R.string.step_2_title)} — ${if (overlayOk) "AKTIF ✓" else "BELUM AKTIF"}"
+        permOverlayTv.text = "${getString(R.string.step_2_title)} — ${getString(if (overlayOk) R.string.status_active_short else R.string.status_inactive_short)}"
         openOverlayBtn.isEnabled = !overlayOk
         openOverlayBtn.text = getString(if (overlayOk) R.string.btn_already_active else R.string.btn_activate)
+        refreshImeStatus()
         refreshAdbStatus()
     }
 
-    /**
-     * v0.9.0 — render status Langkah 3 (otomasi lanjutan / ADB lokal).
-     *
-     * Kejujuran status adalah inti kartu ini: "belum pernah dihubungkan"
-     * (tindakan: hubungkan) berbeda dari "terputus setelah HP restart"
-     * (tindakan: hubungkan ULANG). Keduanya ditampilkan apa adanya, bukan
-     * disamarkan menjadi satu pesan "tidak aktif".
-     */
     private fun refreshAdbStatus() {
         val st = AdbPairingController.status()
         val step3Title = getString(R.string.step_3_title)
         val label = when {
-            st.connected -> "$step3Title — TERSAMBUNG ✓"
-            st.paired -> "$step3Title — TERPUTUS"
-            else -> "$step3Title — BELUM DIHUBUNGKAN"
+            st.connected -> "$step3Title — ${getString(R.string.status_adb_connected_short)}"
+            st.paired -> "$step3Title — ${getString(R.string.status_adb_disconnected_short)}"
+            else -> "$step3Title — ${getString(R.string.status_adb_unpaired_short)}"
         }
         adbStatusTv.text = label
         adbPairBtn.text = getString(if (st.connected) R.string.btn_reconnect else R.string.btn_connect)
@@ -1313,34 +1391,164 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---- Auto-pairing (deep link dari dasbor) ----
+    // ---- Auto-pairing (App Link & deep link dari dasbor) ----
 
     /**
-     * Menangani `gososmed://pair?ws=<url>&code=<KODE8>`. Kode langsung
-     * disimpan dan koneksi dijalin tanpa input manual. Parameter `ws`
-     * opsional — kosong berarti default produksi (BuildConfig.DEFAULT_WS_URL).
+     * Menangani `https://pair.bamsbung.id/pair-agent?...`,
+     * `https://dev-pair.bamsbung.id/pair-agent?...`, dan `gososmed://pair?...`.
+     * Validasi allowlist host dan enum `return_to` didelegasikan ke PairingLinkParser.
      */
     private fun handlePairIntent(intent: Intent?) {
-        val data = intent?.data ?: return
-        if (data.scheme != "gososmed" || data.host != "pair") return
-        val code = data.getQueryParameter("code")?.trim()?.uppercase().orEmpty()
-        if (code.isEmpty()) {
-            toast("Tautan pairing tidak lengkap — minta kode baru dari dasbor")
+        val rawUri = intent?.data?.toString() ?: return
+        when (val result = PairingLinkParser.parseUri(rawUri, loadWsUrl(), BuildConfig.DEBUG)) {
+            is PairingLinkParser.Result.NotPairingLink -> return
+            is PairingLinkParser.Result.Rejected -> {
+                intent.data = null
+                AgentLog.event("tautan pairing ditolak (${result.reason}): ${result.detail}")
+                toast(getString(R.string.pair_link_rejected_toast, result.detail))
+            }
+            is PairingLinkParser.Result.Valid -> {
+                intent.data = null
+                dispatchParsedPairingLink(result.link)
+            }
+        }
+    }
+
+    private fun dispatchParsedPairingLink(link: PairingLinkParser.ParsedPairingLink) {
+        if (link.requiresUserConfirmation) {
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(R.string.pair_link_lan_confirm_title)
+                .setMessage(getString(R.string.pair_link_lan_confirm_msg, link.wsUrl, link.code))
+                .setPositiveButton(R.string.btn_connect) { _, _ ->
+                    applyParsedPairingLink(link)
+                }
+                .setNegativeButton(R.string.btn_close, null)
+                .show()
             return
         }
-        val ws = data.getQueryParameter("ws")?.trim().orEmpty()
-            .ifEmpty { loadWsUrl() }
+        applyParsedPairingLink(link)
+    }
+
+    private fun applyParsedPairingLink(link: PairingLinkParser.ParsedPairingLink) {
         if (::envToggleGroup.isInitialized) {
-            if (ws.contains("dev-api")) {
+            if (link.env == PairingLinkParser.TargetEnv.DEV) {
                 envToggleGroup.check(R.id.btnEnvDev)
-            } else if (ws.contains("api.bamsbung.id")) {
+            } else {
                 envToggleGroup.check(R.id.btnEnvProd)
             }
         }
-        AgentLog.event("tautan pairing diterima — menghubungkan otomatis…")
-        doConnect(ws, code)
-        // Konsumsi data agar rotasi/resume tidak memicu ulang.
-        intent.data = null
+        if (::pairCodeEt.isInitialized) {
+            pairCodeEt.setText(link.code)
+        }
+        val returnUrl = link.buildReturnUrl()
+        pendingReturn = if (returnUrl != null) {
+            PendingReturn(
+                pairingCode = link.code,
+                returnUrl = returnUrl,
+                twaPackage = link.env.twaPackage,
+                preservePlayTwa = link.surface == PairingLinkParser.ClientSurface.PLAY_TWA,
+                expiresAtMs = System.currentTimeMillis() + 30_000L
+            )
+        } else {
+            null
+        }
+        AgentLog.event("tautan pairing diterima (${link.env.wireValue}) — menghubungkan otomatis…")
+        doConnect(link.wsUrl, link.code, allowEnvFallback = !link.explicitEnv)
+    }
+
+    private fun hasCoreAutomationPermissions(): Boolean {
+        val a11yReady = AgentAccessibilityService.isEnabled()
+        val overlayReady = AgentOverlay.canDraw(this)
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        val batteryFree = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        return a11yReady && overlayReady && batteryFree
+    }
+
+    private fun maybeConsumePendingReturn(pairedCode: String) {
+        val pending = pendingReturn ?: return
+        if (System.currentTimeMillis() > pending.expiresAtMs) {
+            pendingReturn = null
+            return
+        }
+        if (pairedCode.isEmpty() || !pairedCode.equals(pending.pairingCode, ignoreCase = true)) {
+            return
+        }
+        if (!hasCoreAutomationPermissions()) {
+            // Biarkan pengguna menyelesaikan izin wajib dasar di wizard Agent; tombol Buka Dasbor tetap tersedia.
+            pendingReturn = null
+            return
+        }
+        // Konsumsi sekali pakai sebelum membuka dasbor agar reconnect rutin tidak pernah menarik user kembali.
+        pendingReturn = null
+        toast(getString(R.string.pair_auto_return_toast))
+        openDashboard(pending.returnUrl, pending.twaPackage, pending.preservePlayTwa)
+    }
+
+    private fun openDashboardForCurrentEnv() {
+        val currentEnv = PairingLinkParser.inferEnvFromUrl(loadWsUrl())
+        val twaInstalled = isPackageInstalled(currentEnv.twaPackage)
+        val url = if (twaInstalled) {
+            "${currentEnv.dashboardBaseUrl}?source=play_twa"
+        } else {
+            currentEnv.dashboardBaseUrl
+        }
+        openDashboard(url, currentEnv.twaPackage, preservePlayTwa = twaInstalled)
+    }
+
+    private fun isPackageInstalled(pkg: String): Boolean {
+        return try {
+            packageManager.getLaunchIntentForPackage(pkg) != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun openDashboard(url: String, twaPackage: String, preservePlayTwa: Boolean) {
+        val finalUrl = if (preservePlayTwa && !url.contains("source=play_twa")) {
+            val sep = if (url.contains('?')) "&" else "?"
+            "$url${sep}source=play_twa"
+        } else {
+            url
+        }
+        val uri = Uri.parse(finalUrl)
+
+        // 1) Prioritaskan GoSosmed TWA Client jika terpasang (proses terpisah, 0 WebView di Agent).
+        if (isPackageInstalled(twaPackage)) {
+            try {
+                val twaIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    setPackage(twaPackage)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(twaIntent)
+                return
+            } catch (t: Throwable) {
+                AgentLog.event("openDashboard TWA fallback ke Custom Tabs: ${t.message}")
+            }
+        }
+
+        // 2) Chrome Custom Tabs (berjalan di proses Chrome, mewarisi sesi login Google & cookie).
+        try {
+            val darkColors = androidx.browser.customtabs.CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(0xFF09090B.toInt())
+                .setNavigationBarColor(0xFF09090B.toInt())
+                .build()
+            val customTabsIntent = androidx.browser.customtabs.CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(darkColors)
+                .setShowTitle(true)
+                .build()
+            customTabsIntent.launchUrl(this, uri)
+            return
+        } catch (t: Throwable) {
+            AgentLog.event("openDashboard Custom Tabs gagal, fallback browser: ${t.message}")
+        }
+
+        // 3) Fallback browser sistem (tidak pernah silent return / uncaught crash).
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (t: Throwable) {
+            AgentLog.event("openDashboard gagal membuka browser: ${t.message}")
+            toast(getString(R.string.dashboard_open_failed_toast))
+        }
     }
 
     private fun requestBatteryExemption() {
@@ -1438,7 +1646,11 @@ class MainActivity : AppCompatActivity() {
                     startActivity(intent)
                 } catch (e: Exception) {
                     AgentLog.event("gagal buka app details: ${e.message}")
-                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                    try {
+                        startActivity(Intent(Settings.ACTION_SETTINGS))
+                    } catch (e2: Throwable) {
+                        toast("Buka Setelan → Aplikasi → GoSosmed Agent secara manual")
+                    }
                 }
             }
             .setNegativeButton(R.string.btn_close, null)
@@ -1448,16 +1660,31 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshPerms()
-        // v0.9.6 — lanjutkan alur pairing yang sempat tertahan oleh permintaan
-        // izin Notifikasi (lihat showAdbPairDialog).
-        if (requestCode == 1001 && pendingPairAfterNotif) {
-            pendingPairAfterNotif = false
+        if (requestCode == 1001) {
             val granted = grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val wasPendingPair = pendingPairAfterNotif
+            pendingPairAfterNotif = false
             if (granted) {
-                openAdbPairGuide()
+                if (wasPendingPair) openAdbPairGuide()
             } else {
-                toast("Tanpa izin Notifikasi, pairing lewat notifikasi tidak bisa dipakai.")
+                val blocked = Build.VERSION.SDK_INT >= 33 &&
+                    !shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)
+                if (blocked) {
+                    toast("Izin Notifikasi diblokir — aktifkan di Setelan Notifikasi aplikasi")
+                    try {
+                        val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        }
+                        startActivity(i)
+                    } catch (_: Throwable) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                        } catch (_: Throwable) {}
+                    }
+                } else {
+                    toast("Tanpa izin Notifikasi, pairing lewat notifikasi tidak bisa dipakai.")
+                }
             }
         }
     }
@@ -1501,19 +1728,24 @@ class MainActivity : AppCompatActivity() {
     private val telemetryRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun refreshTelemetry() {
+        if (telemetryExecutor.isShutdown) return
         if (!telemetryRefreshInFlight.compareAndSet(false, true)) return
-        Thread {
-            try {
-                val snap = DeviceTelemetryHelper.getSnapshot(applicationContext)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        applyTelemetrySnapshot(snap)
+        try {
+            telemetryExecutor.execute {
+                try {
+                    val snap = DeviceTelemetryHelper.getSnapshot(applicationContext)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            applyTelemetrySnapshot(snap)
+                        }
                     }
+                } finally {
+                    telemetryRefreshInFlight.set(false)
                 }
-            } finally {
-                telemetryRefreshInFlight.set(false)
             }
-        }.start()
+        } catch (_: Throwable) {
+            telemetryRefreshInFlight.set(false)
+        }
     }
 
     private fun applyTelemetrySnapshot(snap: DeviceTelemetryHelper.TelemetrySnapshot) {
@@ -1534,21 +1766,33 @@ class MainActivity : AppCompatActivity() {
         tvTelemetryTemp.text = getString(R.string.telemetry_temp_format, tempStr, tempState)
         tvTelemetryTemp.setTextColor(tempColor)
 
-        // Memori RAM
-        val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-        if (am != null) {
-            val mi = android.app.ActivityManager.MemoryInfo()
-            am.getMemoryInfo(mi)
-            val totalGb = mi.totalMem.toDouble() / (1024 * 1024 * 1024)
-            val availGb = mi.availMem.toDouble() / (1024 * 1024 * 1024)
-            val usedGb = totalGb - availGb
-            val ramPct = ((usedGb / totalGb) * 100).toInt()
-            tvTelemetryRam.text = "🧠 Memori RAM  : %.1f GB / %.1f GB (%d%%)".format(Locale.US, usedGb, totalGb, ramPct)
-        }
+        // Memori RAM proses Agent vs RAM Sistem OS
+        val agentRamStr = DeviceTelemetryHelper.formatAgentRam(snap.agentPssKb, snap.agentJavaHeapMb)
+        val sysRamStr = DeviceTelemetryHelper.formatSystemRam(snap.systemRamUsedBytes, snap.systemRamTotalBytes)
+        tvTelemetryRam.text = getString(R.string.telemetry_ram_format, agentRamStr, sysRamStr)
 
-        // Beban CPU Cores
-        val cores = Runtime.getRuntime().availableProcessors()
-        tvTelemetryCpu.text = "⚡ Prosesor CPU: %d Cores aktif (Sehat ✓)".format(cores)
+        // CPU Cores, Status Termal OS, & Mode Lease Daya
+        val thermalLabelRes = when (snap.thermalLevel) {
+            DeviceTelemetryHelper.ThermalLevel.NORMAL -> R.string.telemetry_thermal_normal
+            DeviceTelemetryHelper.ThermalLevel.WARM -> R.string.telemetry_thermal_warm
+            DeviceTelemetryHelper.ThermalLevel.HOT -> R.string.telemetry_thermal_hot
+            DeviceTelemetryHelper.ThermalLevel.THROTTLING -> R.string.telemetry_thermal_throttling
+            DeviceTelemetryHelper.ThermalLevel.CRITICAL -> R.string.telemetry_thermal_critical
+        }
+        val powerLabelRes = if (snap.powerLeaseActive) R.string.telemetry_power_active else R.string.telemetry_power_idle
+        tvTelemetryCpu.text = getString(
+            R.string.telemetry_cpu_format,
+            snap.cpuCores,
+            getString(thermalLabelRes),
+            getString(powerLabelRes)
+        )
+        val cpuColor = when (snap.thermalLevel) {
+            DeviceTelemetryHelper.ThermalLevel.THROTTLING,
+            DeviceTelemetryHelper.ThermalLevel.CRITICAL -> ContextCompat.getColor(this, R.color.status_err)
+            DeviceTelemetryHelper.ThermalLevel.HOT -> ContextCompat.getColor(this, R.color.status_warn)
+            else -> ContextCompat.getColor(this, R.color.text_primary)
+        }
+        tvTelemetryCpu.setTextColor(cpuColor)
 
         // Jaringan & latensi
         val latencyStr = if (snap.pingLatencyMs >= 0) "${snap.pingLatencyMs}ms" else getString(R.string.telemetry_network_waiting)
@@ -1566,171 +1810,81 @@ class MainActivity : AppCompatActivity() {
      * Tidak menampilkan data sensitif; hanya status boolean + detail singkat.
      */
     private fun buildHealthReport(): HealthReport {
-        val items = mutableListOf<HealthItem>()
-
-        // 1. Accessibility service (Core)
         AgentAccessibilityService.reconcileFromSettings(this)
-        val a11yAlive = AgentAccessibilityService.isServiceAlive()
-        val a11yReady = AgentAccessibilityService.isReady()
-        val a11yEnabled = AgentAccessibilityService.isEnabled()
-        items += HealthItem(
-            name = "Aksesibilitas",
-            ok = a11yAlive && a11yReady,
-            detail = when {
-                !a11yAlive && !a11yEnabled -> "belum aktif"
-                !a11yAlive -> "layanan terhenti (OS restart)"
-                a11yReady -> "aktif & siap"
-                else -> "aktif, layar belum terbaca"
-            },
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 2. WebSocket ke backend (Core)
         val ws = AgentForegroundService.instance?.getWsClient()
-        val wsConnected = ws?.isConnected() == true
-        items += HealthItem(
-            name = "WebSocket Server",
-            ok = wsConnected,
-            detail = if (wsConnected) "tersambung" else "terputus",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 3. Izin overlay (Core - dibutuhkan untuk background launch)
-        val overlayOk = AgentOverlay.canDraw(this)
-        items += HealthItem(
-            name = "Izin Overlay",
-            ok = overlayOk,
-            detail = if (overlayOk) "diberikan" else "belum diberikan",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 4. Optimasi Baterai (Core - penting agar proses tidak dibunuh OS saat background)
         val pm = getSystemService(PowerManager::class.java)
-        val batteryFree = pm?.isIgnoringBatteryOptimizations(packageName) == true
-        items += HealthItem(
-            name = "Optimasi Baterai",
-            ok = batteryFree,
-            detail = if (batteryFree) "tanpa batasan ✓" else "dibatasi sistem",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 5. Izin Notifikasi (Core - Android 13+)
         val notifGranted = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        items += HealthItem(
-            name = "Izin Notifikasi",
-            ok = notifGranted,
-            detail = if (notifGranted) "diizinkan ✓" else "belum diizinkan",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 6. Anti-Deteksi (Core - Hiding developer options & accessibility untuk Jenius/Bank)
-        items += HealthItem(
-            name = "Anti-Deteksi",
-            ok = true,
-            detail = "aktif (Jenius/Bank dilindungi)",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 7. Phantom Process Guard (Core - Shizuku-Next anti-SIGKILL)
-        val phantomDisabled = com.gososmed.agent.privileged.PhantomProcessGuard.isMonitorDisabled()
-        items += HealthItem(
-            name = "Phantom Guard",
-            ok = phantomDisabled,
-            detail = if (phantomDisabled) "aktif (anti-kill)" else "standar",
-            isOptional = true,
-            category = HealthCategory.CORE
-        )
-
-        // 8. ADB Wireless (Core - otomasi lanjutan uid 2000, opsional)
         val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get().status()
         val isAdbTrulyConnected = shell.available && shell.connected && shell.uid >= 0
-        items += HealthItem(
-            name = "ADB Wireless",
-            ok = isAdbTrulyConnected,
-            detail = if (isAdbTrulyConnected) {
-                "aktif (uid ${shell.uid}, port ${if (shell.port > 0) shell.port else "lokal"})"
-            } else if (shell.paired) {
-                "terputus (Opsi Pengembang mati)"
-            } else {
-                "belum dipasangkan (opsional)"
-            },
-            isOptional = true,
-            category = HealthCategory.CORE
-        )
-
-        // 9. Keyboard Virtual (Core - Maestro-parity IME)
+        val phantomDisabled = if (isAdbTrulyConnected) {
+            com.gososmed.agent.privileged.PhantomProcessGuard.isMonitorDisabled()
+        } else {
+            false
+        }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
         val enabledImes = imm?.enabledInputMethodList ?: emptyList()
         val imeRegistered = enabledImes.any {
             it.id == com.gososmed.agent.input.GoSosmedInputMethodService.IME_ID ||
             it.packageName == packageName
         }
-        items += HealthItem(
-            name = "Keyboard Virtual",
-            ok = imeRegistered,
-            detail = if (imeRegistered) "aktif & terdaftar (Maestro-parity) ✓" else "belum diaktifkan (opsional)",
-            isOptional = true,
-            category = HealthCategory.CORE
-        )
-
-        // 10. Server Lokal (Remote Control - Berdiri Sendiri)
         val serverRunning = com.gososmed.agent.capture.LocalWebServer.isRunning
         val pin = com.gososmed.agent.capture.LocalWebServer.currentPin()
-        items += HealthItem(
-            name = "Server Lokal",
-            ok = serverRunning,
-            detail = if (serverRunning) "port 8765 aktif, PIN ${if (pin.isEmpty()) "nonaktif" else "aktif"}"
-            else "nonaktif (switch off)",
-            isOptional = true,
-            category = HealthCategory.REMOTE_CONTROL
+        val inputs = HealthReport.HealthInputs(
+            a11yAlive = AgentAccessibilityService.isServiceAlive(),
+            a11yReady = AgentAccessibilityService.isReady(),
+            a11yEnabled = AgentAccessibilityService.isEnabled(),
+            wsConnected = ws?.isConnected() == true,
+            overlayOk = AgentOverlay.canDraw(this),
+            batteryFree = pm?.isIgnoringBatteryOptimizations(packageName) == true,
+            notifGranted = notifGranted,
+            adbAvailable = shell.available,
+            adbConnected = shell.connected,
+            adbPaired = shell.paired,
+            adbUid = shell.uid,
+            adbPort = shell.port,
+            phantomDisabled = phantomDisabled,
+            imeRegistered = imeRegistered,
+            localServerRunning = serverRunning,
+            localServerPinActive = pin.isNotEmpty(),
+            localServerClients = com.gososmed.agent.capture.LocalWebServer.clientCount,
+            localServerTriggeredRemotely = com.gososmed.agent.capture.LocalWebServer.startSource == com.gososmed.agent.capture.LocalWebServer.StartSource.REMOTE_COMMAND,
+            captureAlive = com.gososmed.agent.capture.CaptureService.instance != null,
+            errorLines = AgentLog.recentErrors(limit = 8)
         )
-
-        // 11. Capture Layar (Remote Control - Berdiri Sendiri)
-        val captureAlive = com.gososmed.agent.capture.CaptureService.instance != null
-        items += HealthItem(
-            name = "Capture Layar",
-            ok = captureAlive,
-            detail = if (captureAlive) "streaming aktif" else "nonaktif (switch off)",
-            isOptional = true,
-            category = HealthCategory.REMOTE_CONTROL
-        )
-
-        val errLines = AgentLog.recentErrors(limit = 8)
-        return HealthReport(items, errLines)
+        return HealthReport.fromInputs(inputs)
     }
 
-    private fun refreshHealthCheck() {
+    private fun refreshHealthCheck(attemptReconnect: Boolean = true) {
+        if (!healthCheckInFlight.compareAndSet(false, true)) return
         btnHealthRefresh.isEnabled = false
         btnHealthRefresh.text = "Memeriksa…"
         Thread {
             try {
                 // 1. Reconcile accessibility from system settings
                 AgentAccessibilityService.reconcileFromSettings(this)
-                // 2. Auto-reconnect ADB jika perangkat sudah pernah pairing
-                val shellStatus = com.gososmed.agent.privileged.PrivilegedShellHolder.get().status()
-                if (shellStatus.paired && !shellStatus.connected) {
-                    com.gososmed.agent.privileged.AdbPairingController.ensureConnected(2000L)
+                // 2. Auto-reconnect ADB hanya jika diminta eksplisit dan perangkat pernah pairing
+                if (attemptReconnect) {
+                    val shellStatus = com.gososmed.agent.privileged.PrivilegedShellHolder.get().status()
+                    if (shellStatus.paired && !shellStatus.connected) {
+                        com.gososmed.agent.privileged.AdbPairingController.ensureConnected(2000L)
+                    }
                 }
                 // 3. Bangun health report segar
                 val report = buildHealthReport()
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     tvHealthSummary.text = report.summary()
                     tvHealthRows.text = report.rowsText()
                     tvHealthErrors.text = report.errorsText()
                     refreshTelemetry()
                     btnHealthRefresh.isEnabled = true
                     btnHealthRefresh.text = getString(R.string.btn_recheck)
-                    toast("Status diagnostik diperbarui ✓")
+                    if (attemptReconnect) toast("Status diagnostik diperbarui ✓")
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     tvHealthSummary.text = "⚠️ Pemeriksaan gagal"
                     tvHealthRows.text = t.message ?: t.javaClass.simpleName
                     tvHealthErrors.text = "Tidak ada error."
@@ -1738,6 +1892,8 @@ class MainActivity : AppCompatActivity() {
                     btnHealthRefresh.isEnabled = true
                     btnHealthRefresh.text = getString(R.string.btn_recheck)
                 }
+            } finally {
+                healthCheckInFlight.set(false)
             }
         }.start()
     }
@@ -1910,14 +2066,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleScannedPairCode(raw: String) {
-        val trimmed = raw.trim()
-        if (trimmed.startsWith("gososmed://pair")) {
-            handlePairIntent(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
-        } else {
-            val code = if (trimmed.length > 8) trimmed.take(8) else trimmed.uppercase()
-            pairCodeEt.setText(code)
-            toast("Kode pairing terisi: $code")
-            connectWs()
+        when (val result = PairingLinkParser.parseQrPayload(raw, loadWsUrl(), BuildConfig.DEBUG)) {
+            is PairingLinkParser.Result.Valid -> {
+                dispatchParsedPairingLink(result.link)
+            }
+            is PairingLinkParser.Result.Rejected -> {
+                AgentLog.event("QR pairing ditolak (${result.reason}): ${result.detail}")
+                toast(getString(R.string.pair_link_rejected_toast, result.detail))
+            }
+            is PairingLinkParser.Result.NotPairingLink -> {
+                toast(getString(R.string.pair_link_rejected_toast, "QR tidak dikenali"))
+            }
         }
     }
 
@@ -1963,6 +2122,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyServerMode(enabled: Boolean) {
         prefs().edit().putBoolean("server_mode", enabled).putLong("server_mode_activated_at", if (enabled) System.currentTimeMillis() else 0L).apply()
+        AgentForegroundService.instance?.setServerModePinned(enabled)
         val lp = window.attributes
         if (enabled) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -2009,16 +2169,17 @@ class MainActivity : AppCompatActivity() {
         switchGlobalDim.isChecked = isGlobalDim
 
         switchGlobalDim.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressGlobalDimListener) return@setOnCheckedChangeListener
             applyGlobalDim(isChecked)
         }
     }
 
     private fun applyGlobalDim(enabled: Boolean) {
-        prefs().edit().putBoolean("global_dim_mode", enabled).apply()
         Thread {
             try {
                 val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get()
                 if (shell.status().available) {
+                    prefs().edit().putBoolean("global_dim_mode", enabled).apply()
                     if (enabled) {
                         shell.exec("settings put system screen_brightness 1")
                         shell.exec("settings put system screen_off_timeout 2147483647")
@@ -2027,9 +2188,16 @@ class MainActivity : AppCompatActivity() {
                         shell.exec("settings put system screen_off_timeout 600000")
                     }
                 } else if (enabled) {
+                    prefs().edit().putBoolean("global_dim_mode", false).apply()
                     runOnUiThread {
-                        toast("Wireless ADB belum aktif — kecerahan global membutuhkan izin ADB")
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        suppressGlobalDimListener = true
+                        switchGlobalDim.isChecked = false
+                        suppressGlobalDimListener = false
+                        toast(getString(R.string.global_dim_need_adb_toast))
                     }
+                } else {
+                    prefs().edit().putBoolean("global_dim_mode", false).apply()
                 }
             } catch (e: Throwable) {
                 Log.w("GoAgent", "applyGlobalDim error: ${e.message}")
@@ -2037,10 +2205,73 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun setupVirtualKeyboardCard() {
+        permImeTv = findViewById(R.id.permImeTv)
+        switchVirtualKeyboard = findViewById(R.id.switchVirtualKeyboard)
+        imeSettingsBtn = findViewById(R.id.imeSettingsBtn)
+
+        refreshImeStatus()
+
+        switchVirtualKeyboard.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressImeSwitchListener) return@setOnCheckedChangeListener
+            Thread {
+                val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get()
+                if (shell.status().available) {
+                    val ok = if (isChecked) {
+                        com.gososmed.agent.input.GoSosmedInputMethodService.enableViaShell()
+                    } else {
+                        com.gososmed.agent.input.GoSosmedInputMethodService.disableViaShell(this)
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        refreshImeStatus()
+                        if (ok) {
+                            toast(getString(if (isChecked) R.string.ime_enabled_toast else R.string.ime_disabled_toast))
+                        } else {
+                            toast(getString(R.string.ime_manual_toast))
+                            openInputMethodSettings()
+                        }
+                    }
+                } else {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        refreshImeStatus()
+                        toast(getString(R.string.ime_manual_toast))
+                        openInputMethodSettings()
+                    }
+                }
+            }.start()
+        }
+
+        imeSettingsBtn.setOnClickListener {
+            openInputMethodSettings()
+        }
+    }
+
+    private fun refreshImeStatus() {
+        if (!::permImeTv.isInitialized || !::switchVirtualKeyboard.isInitialized) return
+        val registered = com.gososmed.agent.input.GoSosmedInputMethodService.isRegistered(this)
+        permImeTv.text = "${getString(R.string.ime_title)} — ${getString(if (registered) R.string.status_active_short else R.string.status_inactive_short)}"
+        suppressImeSwitchListener = true
+        switchVirtualKeyboard.isChecked = registered
+        suppressImeSwitchListener = false
+    }
+
+    private fun openInputMethodSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (t: Throwable) {
+                toast("Buka Setelan → Bahasa & Masukan → Keyboard secara manual")
+            }
+        }
+    }
+
     private fun setupRemoteControllerSwitch() {
-        // WAJIB DEFAULT FALSE: tidak pernah membaca dari prefs, selalu mulai OFF
-        switchRemoteController.isChecked = false
-        applyRemoteState(false)
+        com.gososmed.agent.capture.LocalWebServer.addStateListener(localServerUiListener)
+        syncRemoteControllerUi()
 
         // ---- PIN protection toggle -------------------------------------
         switchRequirePin = findViewById(R.id.switchRequirePin)
@@ -2060,16 +2291,19 @@ class MainActivity : AppCompatActivity() {
             } else {
                 toast("PIN diaktifkan kembali")
             }
-            applyRemoteState(com.gososmed.agent.capture.CaptureService.instance != null)
+            syncRemoteControllerUi()
         }
 
         switchRemoteController.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressRemoteSwitchListener) return@setOnCheckedChangeListener
             if (isChecked) {
                 // Prasyarat: Aksesibilitas wajib aktif
                 val a11yAlive = AgentAccessibilityService.isServiceAlive()
                 if (!a11yAlive) {
+                    suppressRemoteSwitchListener = true
                     switchRemoteController.isChecked = false
-                    toast("Aktifkan Aksesibilitas (Langkah 1) terlebih dahulu!")
+                    suppressRemoteSwitchListener = false
+                    toast(getString(R.string.remote_need_a11y_toast))
                     return@setOnCheckedChangeListener
                 }
 
@@ -2077,19 +2311,17 @@ class MainActivity : AppCompatActivity() {
                 if (mpm != null) {
                     projectionLauncher.launch(mpm.createScreenCaptureIntent())
                 } else {
+                    suppressRemoteSwitchListener = true
                     switchRemoteController.isChecked = false
+                    suppressRemoteSwitchListener = false
                     toast("MediaProjection tidak didukung di perangkat ini")
                 }
             } else {
-                applyRemoteState(false)
                 com.gososmed.agent.capture.CaptureService.stop(this)
                 com.gososmed.agent.capture.LocalWebServer.stop()
-                toast("Remote Controller dinonaktifkan")
+                syncRemoteControllerUi()
+                toast(getString(R.string.remote_disabled_toast))
             }
-        }
-
-        findViewById<View>(R.id.cardRemoteController)?.setOnClickListener {
-            switchRemoteController.isChecked = !switchRemoteController.isChecked
         }
 
         btnOpenLocalBrowser.setOnClickListener {
@@ -2111,11 +2343,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updatePinHint(required: Boolean) {
-        tvPinHint.text = if (required) {
-            "Siapa pun di Wi-Fi ini harus memasukkan PIN 6 digit."
-        } else {
-            "⚠️ PIN mati: siapa pun di Wi-Fi ini bisa mengendalikan HP tanpa PIN."
-        }
+        tvPinHint.text = getString(if (required) R.string.pin_hint else R.string.pin_hint_off)
         tvPinHint.setTextColor(
             androidx.core.content.ContextCompat.getColor(
                 this,
@@ -2124,17 +2352,38 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun applyRemoteState(active: Boolean) {
+    private fun syncRemoteControllerUi() {
+        if (!::switchRemoteController.isInitialized) return
+        val captureAlive = com.gososmed.agent.capture.CaptureService.instance != null
+        val serverAlive = com.gososmed.agent.capture.LocalWebServer.isRunning
+        val anyActive = captureAlive || serverAlive
+        if (switchRemoteController.isChecked != anyActive) {
+            suppressRemoteSwitchListener = true
+            switchRemoteController.isChecked = anyActive
+            suppressRemoteSwitchListener = false
+        }
+        applyRemoteState(captureAlive, serverAlive)
+    }
+
+    private fun applyRemoteState(captureAlive: Boolean, serverAlive: Boolean) {
+        val active = captureAlive || serverAlive
         val localIp = getLocalIpAddress()
         val port = com.gososmed.agent.capture.LocalWebServer.DEFAULT_PORT
         val httpsPort = port + 1
-        layoutRemoteActiveBanner.visibility = View.VISIBLE
+        layoutRemoteActiveBanner.visibility = if (active) View.VISIBLE else View.GONE
         if (active) {
             val url = "https://$localIp:$httpsPort"
             val httpUrl = "http://$localIp:$port"
             val pin = com.gososmed.agent.capture.LocalWebServer.currentPin()
             val pinRequired = com.gososmed.agent.capture.LocalWebServer.isAuthEnabled
-            tvRemoteSubtitle.text = "Aktif • $localIp"
+            val modeLabel = when {
+                captureAlive && serverAlive -> "Aktif • $localIp"
+                captureAlive -> "Capture Aktif • $localIp"
+                com.gososmed.agent.capture.LocalWebServer.startSource == com.gososmed.agent.capture.LocalWebServer.StartSource.REMOTE_COMMAND ->
+                    "Server :$port aktif (dipicu remote, idle auto-stop 3 mnt)"
+                else -> "Server Lokal :$port aktif (JPEG fallback)"
+            }
+            tvRemoteSubtitle.text = modeLabel
             tvRemoteLocalUrl.text = buildString {
                 append(url).append(" (HTTPS, WebCodecs)")
                 append('\n').append(httpUrl).append(" (HTTP, fallback MSE)")
@@ -2145,7 +2394,8 @@ class MainActivity : AppCompatActivity() {
                     append("\n\n⚠️ Tanpa PIN — siapa pun di Wi-Fi ini bisa masuk.")
                 }
             }
-            tvRemoteClients.text = "Port $httpsPort / $port"
+            val clients = com.gososmed.agent.capture.LocalWebServer.clientCount
+            tvRemoteClients.text = "Port $httpsPort / $port • $clients klien"
         } else {
             val displayIp = if (localIp != "127.0.0.1") localIp else "Wi-Fi"
             val url = if (localIp != "127.0.0.1") {
@@ -2190,7 +2440,9 @@ class MainActivity : AppCompatActivity() {
         tvOemTitle.text = getString(R.string.oem_title_format, oemName)
         btnOemSettings.text = getString(R.string.btn_oem_format, oemName)
         btnOemSettings.setOnClickListener {
-            OemOptimizationHelper.openOemBackgroundSettings(this)
+            if (!OemOptimizationHelper.openOemBackgroundSettings(this)) {
+                toast("Buka Setelan → Aplikasi → GoSosmed Agent → Baterai / Autostart secara manual")
+            }
         }
     }
     private fun setupEnvToggle() {
@@ -2202,7 +2454,11 @@ class MainActivity : AppCompatActivity() {
             if (isChecked) {
                 val isDevSelected = checkedId == R.id.btnEnvDev
                 val newUrl = if (isDevSelected) BuildConfig.DEV_WS_URL else BuildConfig.PROD_WS_URL
-                val envName = if (isDevSelected) "Development (dev-api.bamsbung.id)" else "Produksi (api.bamsbung.id)"
+                val envName = if (isDevSelected) {
+                    "Development (${PairingLinkParser.DEV_WS_HOST})"
+                } else {
+                    "Produksi (${PairingLinkParser.PROD_WS_HOST})"
+                }
                 prefs().edit()
                     .putString("ws_url", newUrl)
                     .putString("ws_env", if (isDevSelected) "dev" else "prod")
@@ -2212,6 +2468,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 toast("Server diatur ke $envName")
                 AgentLog.event("lingkungan server: $envName")
+                checkUpdateNow(silent = true)
             }
         }
     }
@@ -2234,13 +2491,19 @@ class MainActivity : AppCompatActivity() {
         doConnect(url, code)
     }
 
-    private fun doConnect(url: String, code: String) {
+    private fun doConnect(url: String, code: String, allowEnvFallback: Boolean = true) {
         val i = Intent(this, AgentForegroundService::class.java).apply {
             action = AgentForegroundService.ACTION_SET_PAIRING
             putExtra(AgentForegroundService.EXTRA_WS_URL, url)
             putExtra(AgentForegroundService.EXTRA_PAIRING_CODE, code)
+            putExtra(AgentForegroundService.EXTRA_ALLOW_ENV_FALLBACK, allowEnvFallback)
         }
-        startForegroundService(i)
+        try {
+            startForegroundService(i)
+        } catch (t: Throwable) {
+            toast("Gagal memulai layanan agent: ${t.message}")
+            AgentLog.event("doConnect startForegroundService gagal: ${t.message}")
+        }
         pairTv.text = "ID perangkat: $deviceId"
         lastStatus = "connecting…"
         refreshStatus()
@@ -2250,7 +2513,11 @@ class MainActivity : AppCompatActivity() {
         val i = Intent(this, AgentForegroundService::class.java).apply {
             action = AgentForegroundService.ACTION_STOP_WS
         }
-        startService(i)
+        try {
+            startService(i)
+        } catch (t: Throwable) {
+            AgentLog.event("disconnectWs startService gagal: ${t.message}")
+        }
         prefs().edit().remove("pairing_code").apply()
         lastStatus = "stopped"
         AgentLog.event("sambungan diputus oleh pengguna")
@@ -2264,14 +2531,17 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         handlePairIntent(intent)
         handleValidationIntent(intent)
+        if (AgentForegroundService.lastPairedCode.isNotEmpty()) {
+            maybeConsumePendingReturn(AgentForegroundService.lastPairedCode)
+        }
     }
 
-    /** Watchdog berkala untuk memastikan UI selalu menampilkan status nyata tanpa delay. */
+    /** Watchdog berkala untuk memastikan UI selalu menampilkan status nyata tanpa boros thread. */
     private val liveStatusTicker = object : Runnable {
         override fun run() {
             if (!isFinishing && !isDestroyed) {
                 refreshStatus()
-                window.decorView.postDelayed(this, 1500L)
+                window.decorView.postDelayed(this, 3000L)
             }
         }
     }
@@ -2280,18 +2550,20 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshStatus()
         refreshUpdateState()
-        // SECURITY: do not start the LAN server on resume. Only the Remote
-        // Controller switch may start it (see setupRemoteControllerSwitch).
-        applyRemoteState(com.gososmed.agent.capture.CaptureService.instance != null)
+        if (AgentUpdateState.isCheckStale()) {
+            checkUpdateNow(silent = true)
+        }
+        // SECURITY: do not start the LAN server on resume. Only sync UI to real state.
+        syncRemoteControllerUi()
         window.decorView.removeCallbacks(liveStatusTicker)
-        window.decorView.postDelayed(liveStatusTicker, 1500L)
+        window.decorView.postDelayed(liveStatusTicker, 3000L)
         // v0.7.1: izin overlay = pengecualian Background Activity Launch.
         // Tanpa ini agent tidak pernah bisa membuka app target dari server.
         maybeAskOverlay()
         if (AgentOverlay.canDraw(this)) AgentOverlay.ensure(this)
         val filter = IntentFilter(AgentForegroundService.ACTION_STATUS)
         try {
-            registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            ContextCompat.registerReceiver(this, statusReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         } catch (e: Exception) {
             Log.w("GoAgent", "registerReceiver gagal: ${e.message}")
         }
@@ -2312,6 +2584,9 @@ class MainActivity : AppCompatActivity() {
             }, d)
         }
         handleValidationIntent(intent)
+        if (AgentForegroundService.lastPairedCode.isNotEmpty()) {
+            maybeConsumePendingReturn(AgentForegroundService.lastPairedCode)
+        }
     }
 
     override fun onPause() {
@@ -2343,6 +2618,8 @@ class MainActivity : AppCompatActivity() {
         logTv.removeCallbacks(null)
         AgentAccessibilityService.removeStateListener(a11yUiListener)
         AdbPairingController.removeStateListener(adbUiListener)
+        com.gososmed.agent.capture.LocalWebServer.removeStateListener(localServerUiListener)
+        telemetryExecutor.shutdownNow()
         if (AgentLog.listener === logListener) {
             AgentLog.listener = null
         }

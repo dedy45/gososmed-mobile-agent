@@ -137,8 +137,9 @@ class DynamicHidingManager(
             val putRes = shell.exec("settings put ${key.namespace} ${key.name} $original")
             if (!putRes.ok || putRes.exitCode != 0) {
                 allSuccess = false
+            } else {
+                store.clearOriginal(key.id)
             }
-            store.clearOriginal(key.id)
         }
         return allSuccess
     }
@@ -152,12 +153,28 @@ class DynamicHidingManager(
             val ok = restoreSignal(signal, shell)
             if (!ok) allOk = false
         }
-        store.clearAll()
-        log("Anti-Deteksi: Pengaturan sistem dipulihkan kembali")
+        if (allOk) {
+            store.clearAll()
+        }
+        log("Anti-Deteksi: Pengaturan sistem dipulihkan kembali (allOk=$allOk)")
         return allOk
     }
     @Volatile
     private var restartedFor: String? = null
+    @Volatile
+    private var restartCooldownUntilMs: Long = 0L
+
+    private fun isTransientSystemPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower == "com.android.systemui" ||
+            lower == "android" ||
+            lower.contains("inputmethod") ||
+            lower.contains("keyboard") ||
+            lower.contains("gboard") ||
+            lower == "com.miui.securitycenter" ||
+            lower == "com.google.android.permissioncontroller" ||
+            lower == "com.android.permissioncontroller"
+    }
 
     fun restartForLaunch(packageName: String, shell: PrivilegedShell, context: Context): Boolean {
         return try {
@@ -199,9 +216,16 @@ class DynamicHidingManager(
 
             if (restartedFor != currentPackage && shell.status().available && context != null) {
                 restartedFor = currentPackage
+                restartCooldownUntilMs = System.currentTimeMillis() + 3_500L
                 restartForLaunch(currentPackage, shell, context)
             }
         } else {
+            if (currentPackage != null && isTransientSystemPackage(currentPackage)) {
+                return
+            }
+            if (restartedFor != null && System.currentTimeMillis() < restartCooldownUntilMs) {
+                return
+            }
             restartedFor = null
             if (store.getAllSavedKeys().isNotEmpty() && shell.status().available) {
                 restoreAll(shell)

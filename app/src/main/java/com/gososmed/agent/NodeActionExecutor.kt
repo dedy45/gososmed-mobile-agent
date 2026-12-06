@@ -247,7 +247,7 @@ object NodeActionExecutor {
      * - characters > 10: batch input keyevent 67 67 ... atau ACTION_SET_TEXT "" jika fokus input teridentifikasi.
      */
     fun eraseText(service: AgentAccessibilityService, characters: Int = 1): Boolean {
-        val count = characters.coerceAtLeast(1)
+        val count = characters.coerceIn(1, 500)
         val shell = PrivilegedShellHolder.get()
 
         if (shell.status().connected) {
@@ -284,7 +284,7 @@ object NodeActionExecutor {
                 }
                 focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
             } else {
-                true
+                false
             }
         }
     }

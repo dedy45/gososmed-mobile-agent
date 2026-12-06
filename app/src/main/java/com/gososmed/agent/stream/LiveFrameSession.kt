@@ -24,8 +24,16 @@ class LiveFrameSession(
     private val captureProvider: FrameCaptureProvider,
     private val frameSender: FrameSender,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
-    val flow: FrameFlow = FrameFlow(maxInFlight = 1, ackTimeoutMs = 2000L)
+    val flow: FrameFlow = FrameFlow(maxInFlight = 1, ackTimeoutMs = 2000L),
+    private val maxConsecutiveAckTimeouts: Int = DEFAULT_MAX_CONSECUTIVE_ACK_TIMEOUTS,
+    private val maxSessionDurationMs: Long = DEFAULT_MAX_SESSION_DURATION_MS,
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
+    private val onFrameActivity: () -> Unit = {}
 ) {
+    companion object {
+        const val DEFAULT_MAX_CONSECUTIVE_ACK_TIMEOUTS = 10
+        const val DEFAULT_MAX_SESSION_DURATION_MS = 10 * 60_000L
+    }
     fun interface FrameCaptureProvider {
         suspend fun capture(): AgentAccessibilityService.RawScreenshotResult
     }
@@ -143,19 +151,31 @@ class LiveFrameSession(
         }
 
         // Send initial preflight frame
+        val sessionStartedAtMs = nowMsProvider()
         flow.onMetaSent()
         frameSender.sendFrame(firstMeta, preflightBytes)
-        flow.onFrameSent(firstBinMsgId, firstSeq)
+        flow.onFrameSent(firstBinMsgId, firstSeq, sessionStartedAtMs)
+        try { onFrameActivity() } catch (_: Throwable) {}
 
         // Launch scheduler coroutine loop
         synchronized(lock) {
             loopJob = scope.launch {
                 try {
                     while (isActive) {
+                        if (maxSessionDurationMs > 0L && (nowMsProvider() - sessionStartedAtMs) >= maxSessionDurationMs) {
+                            break
+                        }
                         delay(frameIntervalMs)
                         if (!isActive) break
+                        if (maxSessionDurationMs > 0L && (nowMsProvider() - sessionStartedAtMs) >= maxSessionDurationMs) {
+                            break
+                        }
 
-                        if (!flow.canSend()) {
+                        val canSendNow = flow.canSend(nowMsProvider())
+                        if (maxConsecutiveAckTimeouts > 0 && flow.consecutiveAckTimeouts() >= maxConsecutiveAckTimeouts) {
+                            break
+                        }
+                        if (!canSendNow) {
                             flow.onFrameDropped()
                             continue
                         }
@@ -167,13 +187,17 @@ class LiveFrameSession(
                             continue
                         }
 
-                        val (seq, binMsgId, meta) = synchronized(lock) {
+                        val packet = synchronized(lock) {
                             if (!isActive || activeConfig?.sessionId != config.sessionId) {
                                 return@launch
                             }
-                            if (!flow.canSend()) {
-                                flow.onFrameDropped()
+                            val canSendLocked = flow.canSend(nowMsProvider())
+                            if (maxConsecutiveAckTimeouts > 0 && flow.consecutiveAckTimeouts() >= maxConsecutiveAckTimeouts) {
                                 return@launch
+                            }
+                            if (!canSendLocked) {
+                                flow.onFrameDropped()
+                                return@synchronized null
                             }
                             currentFrameSeq++
                             val nextSeq = currentFrameSeq
@@ -189,15 +213,26 @@ class LiveFrameSession(
                             )
                             Triple(nextSeq, nextBinMsgId, frameMeta)
                         }
+                        if (packet == null) continue
+                        val (seq, binMsgId, meta) = packet
 
+                        val sentAtMs = nowMsProvider()
                         flow.onMetaSent()
                         frameSender.sendFrame(meta, bytes)
-                        flow.onFrameSent(binMsgId, seq)
+                        flow.onFrameSent(binMsgId, seq, sentAtMs)
+                        try { onFrameActivity() } catch (_: Throwable) {}
                     }
                 } catch (e: CancellationException) {
                     // Normal coroutine cancellation
                 } catch (t: Throwable) {
                     // Guard against loop crashes
+                } finally {
+                    synchronized(lock) {
+                        if (activeConfig?.sessionId == config.sessionId) {
+                            activeConfig = null
+                            loopJob = null
+                        }
+                    }
                 }
             }
         }

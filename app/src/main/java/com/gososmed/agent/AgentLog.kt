@@ -47,12 +47,12 @@ object AgentLog {
                 append(detail)
             }
         }
-        emit(Entry(fmt.format(Date()), text, if (ok) Kind.OK else Kind.ERR))
+        emit(text, if (ok) Kind.OK else Kind.ERR)
     }
 
     /** Catat kejadian non-command (koneksi, pairing, dsb). */
     fun event(text: String) {
-        emit(Entry(fmt.format(Date()), text, Kind.INFO))
+        emit(text, Kind.INFO)
     }
 
     /** Seluruh isi log (untuk render ulang saat UI dibuka). */
@@ -74,11 +74,15 @@ object AgentLog {
 
     fun clear() = synchronized(lock) { entries.clear() }
 
-    private fun emit(e: Entry) {
-        synchronized(lock) {
-            entries.addLast(e)
+    private fun emit(text: String, kind: Kind) {
+        val e = synchronized(lock) {
+            val entry = Entry(fmt.format(Date()), text, kind)
+            entries.addLast(entry)
             while (entries.size > MAX_LINES) entries.removeFirst()
+            entry
         }
-        listener?.invoke(e)
+        try {
+            listener?.invoke(e)
+        } catch (_: Throwable) {}
     }
 }

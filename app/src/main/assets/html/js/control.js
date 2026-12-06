@@ -1200,8 +1200,22 @@
     'ArrowUp': 19, 'ArrowDown': 20, 'ArrowLeft': 21, 'ArrowRight': 22
   };
 
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   window.addEventListener('keydown', (e) => {
-    if (document.activeElement === typeInputEl()) return;
+    const active = document.activeElement;
+    if (active && (active === typeInputEl() || ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)) {
+      return;
+    }
+    const pm = document.getElementById('previewModal');
+    if (pm && pm.style.display !== 'none' && pm.style.display !== '') return;
     if (keymapEditing) return;
     if (!window.GoApp || !window.GoApp.isConnected()) return;
 
@@ -1522,11 +1536,12 @@
       const fullPath = `${currentFmDir}/${f.name}`;
       const checked = selectedFiles.has(fullPath) ? 'checked' : '';
 
+      const safeName = escapeHtml(f.name);
       if (f.is_dir) {
         html += `<tr style="border-bottom: 1px solid rgba(255,255,255,0.04);">
           <td class="fm-col-cb" style="padding: 6px; text-align: center;">-</td>
           <td class="fm-col-name" style="padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-            <span class="fm-row-folder" data-folder="${encodeURIComponent(f.name)}" title="${f.name}">${icon} ${f.name}</span>
+            <span class="fm-row-folder" data-folder="${encodeURIComponent(f.name)}" title="${safeName}">${icon} ${safeName}</span>
           </td>
           <td class="fm-col-size" style="padding: 6px 8px; color: var(--text-muted); font-size: 0.72rem; text-align: right; white-space: nowrap;">Folder</td>
           <td class="fm-col-date" style="padding: 6px 8px; color: var(--text-muted); font-size: 0.7rem; text-align: right; white-space: nowrap;">${formatTime(f.mtime)}</td>
@@ -1541,7 +1556,7 @@
             <input type="checkbox" class="fm-cb" data-path="${encodeURIComponent(fullPath)}" ${checked}>
           </td>
           <td class="fm-col-name" style="padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-            <span class="fm-filename ${isMediaFile(f.name) ? 'fm-row-media' : ''}" data-path="${encodeURIComponent(fullPath)}" title="${f.name}" style="${isMediaFile(f.name) ? 'cursor: pointer; color: #38bdf8;' : ''}">${icon} ${f.name}</span>
+            <span class="fm-filename ${isMediaFile(f.name) ? 'fm-row-media' : ''}" data-path="${encodeURIComponent(fullPath)}" title="${safeName}" style="${isMediaFile(f.name) ? 'cursor: pointer; color: #38bdf8;' : ''}">${icon} ${safeName}</span>
           </td>
           <td class="fm-col-size" style="padding: 6px 8px; color: var(--text-muted); font-size: 0.72rem; text-align: right; white-space: nowrap;">${formatBytes(f.size)}</td>
           <td class="fm-col-date" style="padding: 6px 8px; color: var(--text-muted); font-size: 0.7rem; text-align: right; white-space: nowrap;">${formatTime(f.mtime)}</td>
@@ -1848,6 +1863,7 @@
   }
 
   // Drag and drop onto screen viewport OR file manager panel
+  const dropOverlay = document.getElementById('dropOverlay');
   const dropTargets = [screenViewport, fileManagerPanel].filter(Boolean);
   dropTargets.forEach(target => {
     target.addEventListener('dragenter', (e) => {
@@ -1861,16 +1877,14 @@
       e.stopPropagation();
       if (dropOverlay) dropOverlay.style.display = 'flex';
     });
-  });
 
-  if (screenViewport) {
-    screenViewport.addEventListener('dragleave', (e) => {
+    target.addEventListener('dragleave', (e) => {
       e.preventDefault();
       e.stopPropagation();
       if (dropOverlay) dropOverlay.style.display = 'none';
     });
 
-    screenViewport.addEventListener('drop', (e) => {
+    target.addEventListener('drop', (e) => {
       e.preventDefault();
       e.stopPropagation();
       if (dropOverlay) dropOverlay.style.display = 'none';
@@ -1878,7 +1892,7 @@
         handleFilesUpload(e.dataTransfer.files, currentFmDir);
       }
     });
-  }
+  });
 
   // Initial load: fetch file list and IME on start
   requestFileList('/sdcard/DCIM/Camera');

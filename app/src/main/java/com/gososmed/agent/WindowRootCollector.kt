@@ -129,7 +129,7 @@ object WindowRootCollector {
             val simulatedRoot = activeRoot?.let { convertNode(it, depth = 0, budget = budget) }
             return listOf(
                 WindowDescriptor(
-                    id = 0,
+                    id = activeRoot?.windowId ?: 0,
                     type = TYPE_APPLICATION,
                     layer = 0,
                     isFocused = true,

@@ -190,12 +190,17 @@
         log('Kesalahan koneksi WebSocket.', 'error');
       };
 
+      let cachedServerCodec = null;
+
       ws.onmessage = async (event) => {
         // JSON text protocol
         if (typeof event.data === 'string') {
           try {
             const msg = JSON.parse(event.data);
-            if (msg.type === 'status' || msg.type === 'imeStatus') {
+            if (msg.type === 'codec_string' || msg.type === 'codec') {
+              if (msg.codec) cachedServerCodec = msg.codec;
+            } else if (msg.type === 'status' || msg.type === 'imeStatus') {
+              if (msg.codec) cachedServerCodec = msg.codec;
               if (msg.activeImeName || msg.default_ime_name) {
                 const imeName = msg.activeImeName || msg.default_ime_name;
                 const badge = document.getElementById('valImeName');
@@ -263,7 +268,7 @@
 
           const t = data[0];
           if (t === 3) { // MSG_CONFIG (SPS+PPS)
-            if (window.GoStream) window.GoStream.onConfig(data);
+            if (window.GoStream) window.GoStream.onConfig(data, cachedServerCodec);
           } else if (t === 4) { // MSG_FRAME (NALU)
             if (window.GoStream) window.GoStream.onFrame(data);
           } else if (t === 5) { // MSG_AUDIO (PCM 16-bit 44100Hz Stereo)

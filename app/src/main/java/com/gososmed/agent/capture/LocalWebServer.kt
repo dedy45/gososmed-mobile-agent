@@ -3,6 +3,7 @@ package com.gososmed.agent.capture
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.gososmed.agent.AgentForegroundService
 import com.gososmed.agent.control.RemoteControlManager
 import java.io.BufferedReader
 import java.io.InputStream
@@ -13,6 +14,9 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -24,8 +28,11 @@ import kotlin.concurrent.thread
  *  - GET /ws: WebSocket endpoint for bidirectional 30-60 FPS live video streaming and real-time touch control.
  */
 object LocalWebServer {
+    enum class StartSource { NONE, MANUAL_SWITCH, REMOTE_COMMAND }
+
     private const val TAG = "LocalWebServer"
     const val DEFAULT_PORT = 8765
+    const val REMOTE_IDLE_TIMEOUT_MS = 180_000L
 
     /** Max simultaneous WebSocket viewers. Prevents CPU/buffer flooding. */
     private const val MAX_CLIENTS = 4
@@ -44,6 +51,12 @@ object LocalWebServer {
     private var serverSocket: ServerSocket? = null
     private var sslServerSocket: ServerSocket? = null
     @Volatile private var running = false
+    @Volatile var startSource: StartSource = StartSource.NONE
+        internal set
+    @Volatile private var lastActivityAtMs: Long = 0L
+    private val fallbackLock = Object()
+    private val stateListeners = CopyOnWriteArrayList<() -> Unit>()
+    @Volatile private var idleMonitor: ScheduledExecutorService? = null
     @Volatile private var clientExecutor: java.util.concurrent.ExecutorService? = null
     private val clientSockets = CopyOnWriteArrayList<WebSocketClient>()
     private var boundIp: String = "127.0.0.1"
@@ -178,21 +191,117 @@ object LocalWebServer {
         }
     }
 
+    internal fun shellQuote(raw: String): String = "'" + raw.replace("'", "'\\''") + "'"
+
+    internal fun sanitizeDownloadFilename(name: String): String =
+        name.replace("\"", "").replace("\r", "").replace("\n", "").ifBlank { "download.bin" }
+
+    /**
+     * Parses a single HTTP `Range: bytes=...` header against [fileLength].
+     * Returns `null` if no valid range header is present, or `LongRange.EMPTY`
+     * if the header is syntactically present but unsatisfiable (caller returns 416).
+     */
+    internal fun parseHttpRange(rangeHeader: String?, fileLength: Long): LongRange? {
+        if (rangeHeader.isNullOrBlank()) return null
+        val trimmed = rangeHeader.trim()
+        if (!trimmed.startsWith("bytes=", ignoreCase = true)) return null
+        if (fileLength <= 0L) return LongRange.EMPTY
+        val spec = trimmed.substring(6).substringBefore(',').trim()
+        val dash = spec.indexOf('-')
+        if (dash < 0) return LongRange.EMPTY
+        val startPart = spec.substring(0, dash).trim()
+        val endPart = spec.substring(dash + 1).trim()
+        return if (startPart.isEmpty()) {
+            val suffix = endPart.toLongOrNull() ?: return LongRange.EMPTY
+            if (suffix <= 0L) return LongRange.EMPTY
+            val start = (fileLength - suffix).coerceAtLeast(0L)
+            start..(fileLength - 1L)
+        } else {
+            val start = startPart.toLongOrNull() ?: return LongRange.EMPTY
+            val end = if (endPart.isEmpty()) fileLength - 1L else (endPart.toLongOrNull() ?: return LongRange.EMPTY)
+            if (start < 0L || start >= fileLength || end < start) {
+                LongRange.EMPTY
+            } else {
+                start..end.coerceAtMost(fileLength - 1L)
+            }
+        }
+    }
+
+    private fun friendlyImeName(defaultIme: String): String = when {
+        defaultIme.contains("gososmed", ignoreCase = true) -> "GoSosmed Unicode Keyboard"
+        defaultIme.contains("latin", ignoreCase = true) || defaultIme.contains("gboard", ignoreCase = true) -> "Gboard"
+        defaultIme.contains("adbkeyboard", ignoreCase = true) -> "ADB Keyboard"
+        defaultIme.contains("stf", ignoreCase = true) -> "STF Keyboard"
+        defaultIme.contains("swiftkey", ignoreCase = true) -> "SwiftKey"
+        defaultIme.contains("samsung", ignoreCase = true) -> "Samsung Keyboard"
+        defaultIme.contains("xm", ignoreCase = true) -> "Xiaomi Keyboard"
+        else -> defaultIme.substringAfterLast('.').ifBlank { "System Keyboard" }
+    }
+
     fun setConfig(payload: ByteArray, codecString: String? = null) {
         cachedConfig = payload
         codec = codecString
-        broadcastBinary(payload)
+        if (!codecString.isNullOrBlank()) {
+            val safe = codecString.replace("\"", "")
+            broadcastText("""{"type":"codec_string","codec":"$safe"}""")
+        }
+        broadcastBinary(payload, droppable = false)
     }
+    internal fun isSocketAlive(runningFlag: Boolean, socket: ServerSocket?): Boolean =
+        runningFlag && socket != null && socket.isBound && !socket.isClosed
+
+    internal fun shouldAutoStopForIdle(
+        source: StartSource,
+        captureAlive: Boolean,
+        activeClients: Int,
+        lastActivityMs: Long,
+        nowMs: Long,
+        idleTimeoutMs: Long = REMOTE_IDLE_TIMEOUT_MS
+    ): Boolean = source == StartSource.REMOTE_COMMAND &&
+        !captureAlive &&
+        activeClients <= 0 &&
+        (nowMs - lastActivityMs) >= idleTimeoutMs
+
     val isRunning: Boolean
-        get() = running && serverSocket?.isBound == true
+        get() = isSocketAlive(running, serverSocket)
 
     val hasClients: Boolean
         get() = running && clientSockets.isNotEmpty()
+
+    val clientCount: Int
+        get() = clientSockets.size
+
+    fun addStateListener(listener: () -> Unit) {
+        if (!stateListeners.contains(listener)) {
+            stateListeners.add(listener)
+        }
+    }
+
+    fun removeStateListener(listener: () -> Unit) {
+        stateListeners.remove(listener)
+    }
+
+    private fun notifyStateChanged() {
+        for (l in stateListeners) {
+            try { l.invoke() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun touchActivity() {
+        lastActivityAtMs = System.currentTimeMillis()
+    }
+
+    private fun notifyFallbackLoop() {
+        synchronized(fallbackLock) {
+            fallbackLock.notifyAll()
+        }
+    }
 
     fun getLocalUrl(): String = "http://$boundIp:$DEFAULT_PORT"
     fun getHttpsUrl(): String = "https://$boundIp:${DEFAULT_PORT + 1}"
 
     private fun dispatchClient(client: Socket, context: Context?) {
+        touchActivity()
         val pool = clientExecutor
         if (!running || pool == null || pool.isShutdown) {
             try { client.close() } catch (_: Exception) {}
@@ -206,13 +315,29 @@ object LocalWebServer {
         }
     }
 
-    fun start(port: Int = DEFAULT_PORT, hostIp: String = "127.0.0.1", context: Context? = null) {
-        if (running) return
+    fun start(
+        port: Int = DEFAULT_PORT,
+        hostIp: String = "127.0.0.1",
+        context: Context? = null,
+        source: StartSource = StartSource.MANUAL_SWITCH
+    ) {
+        if (running) {
+            touchActivity()
+            if (source == StartSource.MANUAL_SWITCH && startSource != StartSource.MANUAL_SWITCH) {
+                startSource = StartSource.MANUAL_SWITCH
+                idleMonitor?.shutdownNow()
+                idleMonitor = null
+            }
+            notifyStateChanged()
+            return
+        }
         boundIp = hostIp
+        startSource = source
+        lastActivityAtMs = System.currentTimeMillis()
         rotatePin()
         running = true
         clientExecutor?.shutdownNow()
-        clientExecutor = java.util.concurrent.Executors.newFixedThreadPool(CLIENT_POOL_SIZE)
+        clientExecutor = Executors.newFixedThreadPool(CLIENT_POOL_SIZE)
         thread(name = "goso-web-server", isDaemon = true) {
             try {
                 val ss = ServerSocket()
@@ -228,7 +353,8 @@ object LocalWebServer {
                 }
                 ss.bind(addr)
                 serverSocket = ss
-                Log.i(TAG, "LocalWebServer started on http://$hostIp:$port (${if (pinRequired) "PIN aktif" else "TANPA PIN"})")
+                notifyStateChanged()
+                Log.i(TAG, "LocalWebServer started on http://$hostIp:$port (source=$source, ${if (pinRequired) "PIN aktif" else "TANPA PIN"})")
                 while (running && !ss.isClosed) {
                     val client = ss.accept()
                     dispatchClient(client, context)
@@ -264,31 +390,67 @@ object LocalWebServer {
             }
         }
 
-        // Fallback live JPEG frame streaming when MediaProjection is standby or ungranted
+        // Event-driven fallback JPEG streamer: parks completely when 0 clients or CaptureService active.
         thread(name = "goso-jpeg-fallback", isDaemon = true) {
             while (running) {
-                if (clientSockets.isNotEmpty() && CaptureService.instance == null) {
-                    try {
-                        val svc = com.gososmed.agent.AgentAccessibilityService.instance
-                        if (svc != null && svc.isServiceReady()) {
-                            val res = svc.takeScreenshotRawBytes(scale = 0.5f, format = "jpeg", quality = 70, maxWidth = 720)
-                            if (res.bytes != null && res.bytes.isNotEmpty()) {
-                                val packet = ByteArray(1 + res.bytes.size)
-                                packet[0] = 1.toByte() // MSG_JPEG opcode
-                                System.arraycopy(res.bytes, 0, packet, 1, res.bytes.size)
-                                broadcastBinary(packet)
-                            }
+                if (clientSockets.isEmpty() || CaptureService.instance != null) {
+                    synchronized(fallbackLock) {
+                        while (running && (clientSockets.isEmpty() || CaptureService.instance != null)) {
+                            try { fallbackLock.wait() } catch (_: InterruptedException) { break }
                         }
-                    } catch (_: Exception) {}
-                    try { Thread.sleep(250) } catch (_: Exception) {}
-                } else {
-                    try { Thread.sleep(500) } catch (_: Exception) {}
+                    }
+                    continue
+                }
+                try {
+                    val svc = com.gososmed.agent.AgentAccessibilityService.instance
+                    if (svc != null && svc.isServiceReady()) {
+                        val res = svc.takeScreenshotRawBytes(scale = 0.5f, format = "jpeg", quality = 70, maxWidth = 720)
+                        if (res.bytes != null && res.bytes.isNotEmpty()) {
+                            val packet = ByteArray(1 + res.bytes.size)
+                            packet[0] = 1.toByte() // MSG_JPEG opcode
+                            System.arraycopy(res.bytes, 0, packet, 1, res.bytes.size)
+                            broadcastBinary(packet)
+                            AgentForegroundService.instance?.bumpPowerLease("local_web_fallback")
+                        }
+                    }
+                } catch (_: Exception) {}
+                synchronized(fallbackLock) {
+                    if (running && clientSockets.isNotEmpty() && CaptureService.instance == null) {
+                        try { fallbackLock.wait(500L) } catch (_: InterruptedException) {}
+                    }
                 }
             }
         }
+
+        if (source == StartSource.REMOTE_COMMAND) {
+            idleMonitor?.shutdownNow()
+            idleMonitor = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "goso-web-idle").apply { isDaemon = true }
+            }.also { exec ->
+                exec.scheduleWithFixedDelay({
+                    if (!running) return@scheduleWithFixedDelay
+                    if (shouldAutoStopForIdle(
+                            source = startSource,
+                            captureAlive = CaptureService.instance != null,
+                            activeClients = clientSockets.size,
+                            lastActivityMs = lastActivityAtMs,
+                            nowMs = System.currentTimeMillis()
+                        )
+                    ) {
+                        Log.i(TAG, "LocalWebServer idle auto-stop after remote start (0 clients)")
+                        stop()
+                    }
+                }, 30L, 30L, TimeUnit.SECONDS)
+            }
+        }
     }
+
     fun stop() {
         running = false
+        startSource = StartSource.NONE
+        idleMonitor?.shutdownNow()
+        idleMonitor = null
+        notifyFallbackLoop()
         try {
             serverSocket?.close()
         } catch (_: Exception) {}
@@ -306,6 +468,7 @@ object LocalWebServer {
         sessions.clear()
         pinAttempts.clear()
         CaptureService.instance?.updateWakeLock()
+        notifyStateChanged()
         Log.i(TAG, "LocalWebServer stopped")
     }
 
@@ -415,11 +578,11 @@ button:active{transform:translateY(1px)}
         output.flush()
     }
 
-    fun broadcastBinary(data: ByteArray) {
+    fun broadcastBinary(data: ByteArray, droppable: Boolean = true) {
         if (!running || clientSockets.isEmpty()) return
         val frame = encodeWsFrame(data, isBinary = true)
         for (client in clientSockets) {
-            client.sendRaw(frame, droppable = true)
+            client.sendRaw(frame, droppable = droppable)
         }
     }
 
@@ -448,6 +611,7 @@ button:active{transform:translateY(1px)}
                         break
                     }
                     readCount++
+                    if (readCount > 8192) return null
                     if (b == '\n'.code) {
                         if (prev == '\r'.code && sb.isNotEmpty()) {
                             sb.setLength(sb.length - 1)
@@ -462,9 +626,14 @@ button:active{transform:translateY(1px)}
 
             val requestLine = readHttpHeaderLine() ?: return socket.close()
             val headers = mutableMapOf<String, String>()
+            var headerCount = 0
             while (true) {
                 val line = readHttpHeaderLine() ?: break
                 if (line.isEmpty()) break
+                if (++headerCount > 64) {
+                    socket.close()
+                    return
+                }
                 val idx = line.indexOf(':')
                 if (idx > 0) {
                     val k = line.substring(0, idx).trim().lowercase()
@@ -562,6 +731,10 @@ button:active{transform:translateY(1px)}
 
                 val wsClient = WebSocketClient(socket, output)
                 clientSockets.add(wsClient)
+                touchActivity()
+                notifyFallbackLoop()
+                notifyStateChanged()
+                AgentForegroundService.instance?.bumpPowerLease("local_web_ws_open")
                 CaptureService.instance?.updateWakeLock()
 
                 // Immediately send status info to client
@@ -624,19 +797,15 @@ button:active{transform:translateY(1px)}
                     } catch (_: Exception) { "" }
                     val imm = context?.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
                     val allImes = imm?.inputMethodList?.map { it.id } ?: emptyList()
-                    val imeName = when {
-                        defaultIme.contains("latin", ignoreCase = true) || defaultIme.contains("gboard", ignoreCase = true) -> "Gboard"
-                        defaultIme.contains("adbkeyboard", ignoreCase = true) -> "ADB Keyboard"
-                        defaultIme.contains("stf", ignoreCase = true) -> "STF Keyboard"
-                        defaultIme.contains("swiftkey", ignoreCase = true) -> "SwiftKey"
-                        defaultIme.contains("samsung", ignoreCase = true) -> "Samsung Keyboard"
-                        defaultIme.contains("xm", ignoreCase = true) -> "Xiaomi Keyboard"
-                        else -> defaultIme.substringAfterLast('.').ifBlank { "System Keyboard" }
-                    }
+                    val imeName = friendlyImeName(defaultIme)
+                    val registered = context?.let {
+                        com.gososmed.agent.input.GoSosmedInputMethodService.isRegistered(it)
+                    } ?: false
                     val json = org.json.JSONObject().apply {
                         put("ok", true)
                         put("default_ime", defaultIme)
                         put("default_ime_name", imeName)
+                        put("gososmed_ime_registered", registered)
                         put("all_imes", org.json.JSONArray(allImes))
                     }
                     val jsonBytes = json.toString().toByteArray(Charsets.UTF_8)
@@ -704,17 +873,56 @@ button:active{transform:translateY(1px)}
                             else -> "application/octet-stream"
                         }
                         val isPreview = rawPath == "/api/preview" || query.contains("preview=1")
-                        val disp = if (isPreview) "inline" else "attachment; filename=\"${file.name}\""
-                        val header = "HTTP/1.1 200 OK\r\n" +
-                                     "Content-Type: $contentType\r\n" +
-                                     "Content-Disposition: $disp\r\n" +
-                                     "Content-Length: ${file.length()}\r\n" +
-                                     "Access-Control-Allow-Origin: *\r\n" +
-                                     "Accept-Ranges: bytes\r\n" +
-                                     "Cache-Control: public, max-age=3600\r\n" +
-                                     "Connection: close\r\n\r\n"
-                        output.write(header.toByteArray(Charsets.UTF_8))
-                        file.inputStream().use { it.copyTo(output) }
+                        val safeName = sanitizeDownloadFilename(file.name)
+                        val disp = if (isPreview) "inline" else "attachment; filename=\"$safeName\""
+                        val fileLen = file.length()
+                        val parsedRange = parseHttpRange(headers["range"], fileLen)
+
+                        if (parsedRange != null && parsedRange.isEmpty()) {
+                            val h416 = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                                       "Content-Range: bytes */$fileLen\r\n" +
+                                       "Accept-Ranges: bytes\r\n" +
+                                       "Content-Length: 0\r\n" +
+                                       "Connection: close\r\n\r\n"
+                            output.write(h416.toByteArray(Charsets.UTF_8))
+                        } else if (parsedRange != null) {
+                            val start = parsedRange.first
+                            val end = parsedRange.last
+                            val partLen = end - start + 1L
+                            val header = "HTTP/1.1 206 Partial Content\r\n" +
+                                         "Content-Type: $contentType\r\n" +
+                                         "Content-Disposition: $disp\r\n" +
+                                         "Content-Range: bytes $start-$end/$fileLen\r\n" +
+                                         "Content-Length: $partLen\r\n" +
+                                         "Access-Control-Allow-Origin: *\r\n" +
+                                         "Accept-Ranges: bytes\r\n" +
+                                         "Cache-Control: private, no-store\r\n" +
+                                         "Connection: close\r\n\r\n"
+                            output.write(header.toByteArray(Charsets.UTF_8))
+                            java.io.RandomAccessFile(file, "r").use { raf ->
+                                raf.seek(start)
+                                val buf = ByteArray(65536)
+                                var remaining = partLen
+                                while (remaining > 0L) {
+                                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                    val r = raf.read(buf, 0, toRead)
+                                    if (r <= 0) break
+                                    output.write(buf, 0, r)
+                                    remaining -= r
+                                }
+                            }
+                        } else {
+                            val header = "HTTP/1.1 200 OK\r\n" +
+                                         "Content-Type: $contentType\r\n" +
+                                         "Content-Disposition: $disp\r\n" +
+                                         "Content-Length: $fileLen\r\n" +
+                                         "Access-Control-Allow-Origin: *\r\n" +
+                                         "Accept-Ranges: bytes\r\n" +
+                                         "Cache-Control: private, no-store\r\n" +
+                                         "Connection: close\r\n\r\n"
+                            output.write(header.toByteArray(Charsets.UTF_8))
+                            file.inputStream().use { it.copyTo(output) }
+                        }
                     } else {
                         val msg = "File not found".toByteArray()
                         output.write("HTTP/1.1 404 Not Found\r\nContent-Length: ${msg.size}\r\nConnection: close\r\n\r\n".toByteArray())
@@ -726,6 +934,14 @@ button:active{transform:translateY(1px)}
                 }
 
                 if (rawPath == "/api/delete") {
+                    if (!requestLine.startsWith("POST ")) {
+                        val errBytes = """{"ok":false,"error":"method_not_allowed"}""".toByteArray(Charsets.UTF_8)
+                        output.write("HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json; charset=utf-8\r\nAllow: POST\r\nContent-Length: ${errBytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                        output.write(errBytes)
+                        output.flush()
+                        socket.close()
+                        return
+                    }
                     val fullUrl = requestLine.split(' ').getOrElse(1) { "/" }
                     val query = fullUrl.substringAfter('?', "")
                     val filePath = query.split('&').find { it.startsWith("path=") }?.substringAfter("path=")?.let {
@@ -744,8 +960,7 @@ button:active{transform:translateY(1px)}
                         if (!deleted) {
                             val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get()
                             if (shell.status().available) {
-                                val escaped = filePath.replace("'", "\\'")
-                                val res = shell.exec("rm -rf '$escaped'")
+                                val res = shell.exec("rm -rf ${shellQuote(filePath)}")
                                 deleted = res.failure == null && res.ok && !file.exists()
                             }
                         }
@@ -775,6 +990,14 @@ button:active{transform:translateY(1px)}
                 }
 
                 if (rawPath == "/api/upload") {
+                    if (!requestLine.startsWith("POST ")) {
+                        val errBytes = """{"ok":false,"error":"method_not_allowed"}""".toByteArray(Charsets.UTF_8)
+                        output.write("HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json; charset=utf-8\r\nAllow: POST\r\nContent-Length: ${errBytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                        output.write(errBytes)
+                        output.flush()
+                        socket.close()
+                        return
+                    }
                     val fullUrl = requestLine.split(' ').getOrElse(1) { "/" }
                     val query = fullUrl.substringAfter('?', "")
                     val rawFilename = query.split('&').find { it.startsWith("filename=") }?.substringAfter("filename=")?.let {
@@ -794,82 +1017,77 @@ button:active{transform:translateY(1px)}
                         return
                     }
 
-                    // 1. Simpan stream ke file temporary di cacheDir aplikasi terlebih dahulu.
-                    // cacheDir selalu 100% bisa ditulis oleh aplikasi tanpa izin Scoped Storage apapun.
                     val cacheDir = context?.cacheDir ?: java.io.File(dirParam).apply { mkdirs() }
                     val tempFile = java.io.File.createTempFile("goso_up_", ".bin", cacheDir)
                     var readError: String? = null
-                    try {
-                        java.io.FileOutputStream(tempFile).use { fos ->
-                            val buf = ByteArray(65536)
-                            var remaining = contentLength
-                            while (remaining > 0) {
-                                 val toRead = Math.min(buf.size.toLong(), remaining).toInt()
-                                 val r = input.read(buf, 0, toRead)
-                                if (r < 0) {
-                                    readError = "Stream upload terputus sebelum selesai"
-                                    break
-                                }
-                                 fos.write(buf, 0, r)
-                                 remaining -= r
-                             }
-                             fos.flush()
-                         }
-                    } catch (e: Exception) {
-                        readError = e.message
-                     }
-
                     var writeOk = false
                     val dir = java.io.File(dirParam)
                     val targetFile = java.io.File(dir, filename)
-
-                    if (readError == null) {
-                        // 2. Coba copy Java standar
+                    try {
                         try {
-                            dir.mkdirs()
-                            tempFile.copyTo(targetFile, overwrite = true)
-                            writeOk = targetFile.exists() && (contentLength <= 0 || targetFile.length() == tempFile.length())
-                        } catch (_: Exception) {}
+                            java.io.FileOutputStream(tempFile).use { fos ->
+                                val buf = ByteArray(65536)
+                                var remaining = contentLength
+                                while (remaining > 0) {
+                                     val toRead = Math.min(buf.size.toLong(), remaining).toInt()
+                                     val r = input.read(buf, 0, toRead)
+                                    if (r < 0) {
+                                        readError = "Stream upload terputus sebelum selesai"
+                                        break
+                                    }
+                                     fos.write(buf, 0, r)
+                                     remaining -= r
+                                 }
+                                 fos.flush()
+                             }
+                        } catch (e: Exception) {
+                            readError = e.message
+                        }
 
-                        // 3. Fallback ke Privileged Shell (Wireless ADB UID 2000) jika Scoped Storage menolak akses tulis
-                        if (!writeOk) {
-                            val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get()
-                            if (shell.status().available) {
-                                val escTmp = tempFile.absolutePath.replace("'", "\\'")
-                                val escTarget = targetFile.absolutePath.replace("'", "\\'")
-                                shell.exec("mkdir -p '${dir.absolutePath.replace("'", "\\'")}'")
-                                val cpRes = shell.exec("cp '$escTmp' '$escTarget' && chmod 664 '$escTarget'")
-                                writeOk = cpRes.failure == null && cpRes.ok && targetFile.exists()
+                        if (readError == null) {
+                            try {
+                                dir.mkdirs()
+                                tempFile.copyTo(targetFile, overwrite = true)
+                                writeOk = targetFile.exists() && (contentLength <= 0 || targetFile.length() == tempFile.length())
+                            } catch (_: Exception) {}
+
+                            if (!writeOk) {
+                                val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get()
+                                if (shell.status().available) {
+                                    val qTmp = shellQuote(tempFile.absolutePath)
+                                    val qTarget = shellQuote(targetFile.absolutePath)
+                                    val qDir = shellQuote(dir.absolutePath)
+                                    shell.exec("mkdir -p $qDir")
+                                    val cpRes = shell.exec("cp $qTmp $qTarget && chmod 664 $qTarget")
+                                    writeOk = cpRes.failure == null && cpRes.ok && targetFile.exists()
+                                }
+                            }
+
+                            if (!writeOk && context != null) {
+                                try {
+                                    val resolver = context.contentResolver
+                                    val relPath = dirParam.removePrefix("/sdcard/").removePrefix("/storage/emulated/0/")
+                                    val values = android.content.ContentValues().apply {
+                                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                                    }
+                                    val uri = resolver.insert(android.provider.MediaStore.Files.getContentUri("external"), values)
+                                    if (uri != null) {
+                                        resolver.openOutputStream(uri)?.use { os ->
+                                            tempFile.inputStream().use { it.copyTo(os) }
+                                        }
+                                        writeOk = true
+                                    }
+                                } catch (_: Exception) {}
+                            }
+
+                            if (writeOk && context != null) {
+                                android.media.MediaScannerConnection.scanFile(context, arrayOf(targetFile.absolutePath), null) { _, _ -> }
                             }
                         }
-
-                        // 4. Fallback ke MediaStore ContentResolver jika file media dan shell tidak tersedia
-                        if (!writeOk && context != null) {
-                            try {
-                                val resolver = context.contentResolver
-                                val relPath = dirParam.removePrefix("/sdcard/").removePrefix("/storage/emulated/0/")
-                                val values = android.content.ContentValues().apply {
-                                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, filename)
-                                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relPath)
-                                }
-                                val uri = resolver.insert(android.provider.MediaStore.Files.getContentUri("external"), values)
-                                if (uri != null) {
-                                    resolver.openOutputStream(uri)?.use { os ->
-                                        tempFile.inputStream().use { it.copyTo(os) }
-                                    }
-                                    writeOk = true
-                                }
-                            } catch (_: Exception) {}
-                        }
-
-                        // 5. Picu MediaScanner agar berkas baru langsung muncul di Galeri & File Manager HP
-                        if (writeOk && context != null) {
-                            android.media.MediaScannerConnection.scanFile(context, arrayOf(targetFile.absolutePath), null) { _, _ -> }
-                        }
+                    } finally {
+                        tempFile.delete()
                     }
-
-                    // Selalu bersihkan file temporary di cache
-                    tempFile.delete()
 
                      val json = org.json.JSONObject().apply {
                         put("ok", writeOk)
@@ -1064,20 +1282,34 @@ button:active{transform:translateY(1px)}
                                     val defaultIme = try {
                                         android.provider.Settings.Secure.getString(context?.contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
                                     } catch (_: Exception) { "" }
-                                    val imeName = when {
-                                        defaultIme.contains("latin", ignoreCase = true) || defaultIme.contains("gboard", ignoreCase = true) -> "Gboard"
-                                        defaultIme.contains("adbkeyboard", ignoreCase = true) -> "ADB Keyboard"
-                                        defaultIme.contains("stf", ignoreCase = true) -> "STF Keyboard"
-                                        defaultIme.contains("swiftkey", ignoreCase = true) -> "SwiftKey"
-                                        defaultIme.contains("samsung", ignoreCase = true) -> "Samsung Keyboard"
-                                        defaultIme.contains("xm", ignoreCase = true) -> "Xiaomi Keyboard"
-                                        else -> defaultIme.substringAfterLast('.').ifBlank { "System Keyboard" }
-                                    }
+                                    val imeName = friendlyImeName(defaultIme)
                                     val resp = org.json.JSONObject().apply {
                                         put("type", "imeStatus")
                                         put("ok", true)
                                         put("default_ime", defaultIme)
                                         put("default_ime_name", imeName)
+                                    }
+                                    client.sendRaw(encodeWsFrame(resp.toString().toByteArray(Charsets.UTF_8), isBinary = false))
+                                }
+                                "enableIme", "disableIme", "setGoSosmedIme" -> {
+                                    val ok = when (cmd) {
+                                        "enableIme" -> com.gososmed.agent.input.GoSosmedInputMethodService.enableViaShell()
+                                        "disableIme" -> context?.let {
+                                            com.gososmed.agent.input.GoSosmedInputMethodService.disableViaShell(it)
+                                        } ?: false
+                                        else -> context?.let {
+                                            val active = json.optBoolean("active", true)
+                                            com.gososmed.agent.input.GoSosmedInputMethodService.setActiveViaShell(it, active)
+                                        } ?: false
+                                    }
+                                    val defaultIme = try {
+                                        android.provider.Settings.Secure.getString(context?.contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
+                                    } catch (_: Exception) { "" }
+                                    val resp = org.json.JSONObject().apply {
+                                        put("type", "imeStatus")
+                                        put("ok", ok)
+                                        put("default_ime", defaultIme)
+                                        put("default_ime_name", friendlyImeName(defaultIme))
                                     }
                                     client.sendRaw(encodeWsFrame(resp.toString().toByteArray(Charsets.UTF_8), isBinary = false))
                                 }
@@ -1169,6 +1401,9 @@ button:active{transform:translateY(1px)}
         } finally {
             client.close()
             clientSockets.remove(client)
+            touchActivity()
+            notifyFallbackLoop()
+            notifyStateChanged()
             if (clientSockets.isEmpty()) {
                 CaptureService.instance?.setAudioEnabled(false)
             }
@@ -1223,7 +1458,7 @@ button:active{transform:translateY(1px)}
     private class WebSocketClient(private val socket: Socket, private val output: OutputStream) {
         @Volatile var isClosed = false
             private set
-        private val sendQueue = BoundedFrameQueue(maxSize = 4)
+        private val sendQueue = BoundedFrameQueue(maxSize = 16)
         private val writerThread = thread(name = "goso-ws-writer", isDaemon = true) {
             try {
                 while (!isClosed && !Thread.currentThread().isInterrupted) {
@@ -1377,7 +1612,7 @@ button:active{transform:translateY(1px)}
         val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get()
         if (shell.status().available) {
             try {
-                val res = shell.exec("stat -c '%F|%s|%Y|%n' '${dir.absolutePath}'/* 2>/dev/null", 3000L)
+                val res = shell.exec("stat -c '%F|%s|%Y|%n' ${shellQuote(dir.absolutePath)}/* 2>/dev/null", 3000L)
                 if (res.ok && res.stdout.isNotBlank()) {
                     val lines = res.stdout.trim().lines()
                     for (l in lines) {

@@ -107,4 +107,55 @@ class HealthReportTest {
         assertTrue(rows.contains("⚪ Server Lokal"))
         assertTrue(rows.contains("✅ Capture Layar"))
     }
+
+    @Test
+    fun `fromInputs reports Anti-Deteksi honestly when ADB is disconnected vs active`() {
+        val baseInputs = HealthReport.HealthInputs(
+            a11yAlive = true,
+            a11yReady = true,
+            a11yEnabled = true,
+            wsConnected = true,
+            overlayOk = true,
+            batteryFree = true,
+            notifGranted = true,
+            adbAvailable = false,
+            adbConnected = false,
+            adbPaired = false,
+            adbUid = -1,
+            adbPort = -1,
+            phantomDisabled = false,
+            imeRegistered = false,
+            localServerRunning = false,
+            localServerPinActive = true,
+            localServerClients = 0,
+            localServerTriggeredRemotely = false,
+            captureAlive = false,
+            errorLines = emptyList()
+        )
+        val offlineReport = HealthReport.fromInputs(baseInputs)
+        val antiDetOffline = offlineReport.items.first { it.name == "Anti-Deteksi" }
+        assertTrue(antiDetOffline.isOptional)
+        assertTrue(!antiDetOffline.ok)
+        assertTrue(antiDetOffline.detail.contains("butuh ADB"))
+        assertEquals(0, offlineReport.errorCount)
+
+        val onlineReport = HealthReport.fromInputs(
+            baseInputs.copy(
+                adbAvailable = true,
+                adbConnected = true,
+                adbUid = 2000,
+                adbPort = 41234,
+                localServerRunning = true,
+                localServerClients = 1,
+                localServerTriggeredRemotely = true
+            )
+        )
+        val antiDetOnline = onlineReport.items.first { it.name == "Anti-Deteksi" }
+        assertTrue(antiDetOnline.ok)
+        assertTrue(antiDetOnline.detail.contains("uid 2000"))
+
+        val serverItem = onlineReport.items.first { it.name == "Server Lokal" }
+        assertTrue(serverItem.ok)
+        assertTrue(serverItem.detail.contains("dipicu remote"))
+    }
 }

@@ -45,4 +45,93 @@ class AgentUpdateStateTest {
         assertFalse(AgentUpdateState.isNewer("0.9.12"))
         assertFalse(AgentUpdateState.isNewer("0.10.0"))
     }
+
+    @Test
+    fun `selectBestRelease memilih dev terbaru dan tidak tertimpa rilis lama di urutan berikutnya`() {
+        val json = """
+            [
+              {
+                "tag_name": "v1.2.23-dev.4",
+                "draft": false,
+                "prerelease": true,
+                "assets": [{"name": "app-release.apk", "browser_download_url": "https://example.com/dev4.apk"}]
+              },
+              {
+                "tag_name": "v1.2.23-dev.3",
+                "draft": false,
+                "prerelease": true,
+                "assets": [{"name": "app-release.apk", "browser_download_url": "https://example.com/dev3.apk"}]
+              },
+              {
+                "tag_name": "v1.2.22",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{"name": "app-release.apk", "browser_download_url": "https://example.com/1222.apk"}]
+              }
+            ]
+        """.trimIndent()
+
+        val devBest = AgentUpdateState.selectBestRelease(json, includePrereleases = true)
+        assertEquals("1.2.23-dev.4", devBest?.version)
+        assertEquals("https://example.com/dev4.apk", devBest?.apkUrl)
+
+        val stableBest = AgentUpdateState.selectBestRelease(json, includePrereleases = false)
+        assertEquals("1.2.22", stableBest?.version)
+        assertEquals("https://example.com/1222.apk", stableBest?.apkUrl)
+    }
+
+    @Test
+    fun `selectBestRelease mengabaikan draft dan rilis tanpa asset apk`() {
+        val json = """
+            [
+              {
+                "tag_name": "v9.9.9",
+                "draft": true,
+                "prerelease": false,
+                "assets": [{"name": "app-release.apk", "browser_download_url": "https://example.com/draft.apk"}]
+              },
+              {
+                "tag_name": "v1.3.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{"name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/sums.txt"}]
+              },
+              {
+                "tag_name": "v1.2.22",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{"name": "app-release.apk", "browser_download_url": "https://example.com/1222.apk"}]
+              }
+            ]
+        """.trimIndent()
+
+        val best = AgentUpdateState.selectBestRelease(json, includePrereleases = false)
+        assertEquals("1.2.22", best?.version)
+    }
+
+    @Test
+    fun `selectBestReleaseFromAtom mem-parse feed Atom GitHub sesuai kanal`() {
+        val atom = """
+            <feed>
+              <entry><link href="https://github.com/dedy45/gososmed-mobile-agent/releases/tag/v1.2.23-dev.4"/></entry>
+              <entry><link href="https://github.com/dedy45/gososmed-mobile-agent/releases/tag/v1.2.23-dev.3"/></entry>
+              <entry><link href="https://github.com/dedy45/gososmed-mobile-agent/releases/tag/v1.2.22"/></entry>
+            </feed>
+        """.trimIndent()
+
+        val devBest = AgentUpdateState.selectBestReleaseFromAtom(atom, includePrereleases = true)
+        assertEquals("1.2.23-dev.4", devBest?.version)
+        assertTrue(devBest!!.apkUrl.endsWith("/releases/download/v1.2.23-dev.4/app-release.apk"))
+
+        val stableBest = AgentUpdateState.selectBestReleaseFromAtom(atom, includePrereleases = false)
+        assertEquals("1.2.22", stableBest?.version)
+    }
+
+    @Test
+    fun `shouldIncludePrereleases aktif untuk build debug, versi dev, atau mode dev`() {
+        assertTrue(AgentUpdateState.shouldIncludePrereleases("1.2.22", true, "wss://api.bamsbung.id/v1/agent/ws", "prod"))
+        assertTrue(AgentUpdateState.shouldIncludePrereleases("1.2.23-dev.4", false, "wss://api.bamsbung.id/v1/agent/ws", "prod"))
+        assertTrue(AgentUpdateState.shouldIncludePrereleases("1.2.22", false, "wss://dev-api.bamsbung.id/v1/agent/ws", "dev"))
+        assertFalse(AgentUpdateState.shouldIncludePrereleases("1.2.22", false, "wss://api.bamsbung.id/v1/agent/ws", "prod"))
+    }
 }

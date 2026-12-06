@@ -41,45 +41,60 @@ class AgentReceiver : BroadcastReceiver() {
             return
         }
         try {
-            val req = if (intent.hasExtra("json_file")) {
-                val path = intent.getStringExtra("json_file")!!
-                JSONObject(java.io.File(path).readText(Charsets.UTF_8))
-            } else if (intent.hasExtra("json")) {
-                val raw = intent.getStringExtra("json")!!.trim().removeSurrounding("'").removeSurrounding("\"")
-                JSONObject(raw)
-            } else {
-                val cmd = intent.getStringExtra("cmd") ?: return
-                val r = JSONObject().put("cmd", cmd)
-                intent.getStringExtra("text")?.let { r.put("text", it) }
-                intent.getStringExtra("content_desc")?.let { r.put("content_desc", it) }
-                intent.getStringExtra("resource_id")?.let { r.put("resource_id", it) }
-                if (intent.hasExtra("timeout_ms")) r.put("timeout_ms", intent.getLongExtra("timeout_ms", 4000L))
-                intent.getStringExtra("package")?.let { r.put("package", it) }
-                if (intent.hasExtra("x")) r.put("x", intent.getIntExtra("x", -1))
-                if (intent.hasExtra("y")) r.put("y", intent.getIntExtra("y", -1))
-                if (intent.hasExtra("scale")) r.put("scale", intent.getStringExtra("scale")?.toDoubleOrNull() ?: 0.6)
-                if (intent.hasExtra("quality")) r.put("quality", intent.getIntExtra("quality", 75))
-                intent.getStringExtra("roi")?.let { r.put("roi", it) }
-                intent.getStringExtra("command")?.let { r.put("command", it) }
-                if (intent.hasExtra("on")) r.put("on", intent.getBooleanExtra("on", false))
-                r
-            }
-            val cmdTag = req.optString("cmd", if (req.has("protocol_version")) "v2_${req.optString("cmd")}" else "unknown")
-
+            val jsonFile = intent.getStringExtra("json_file")
+            val jsonInline = intent.getStringExtra("json")
             val pending = goAsync()
             Thread {
+                var cmdTag = "unknown"
                 try {
-                    var ready = AgentAccessibilityService.instance?.isServiceReady() == true
-                    var attempts = 0
-                    while (!ready && attempts < 6) {
-                        Thread.sleep(500)
-                        attempts++
-                        ready = AgentAccessibilityService.instance?.isServiceReady() == true
+                    val req = when {
+                        !jsonFile.isNullOrBlank() -> JSONObject(java.io.File(jsonFile).readText(Charsets.UTF_8))
+                        !jsonInline.isNullOrBlank() -> JSONObject(jsonInline.trim().removeSurrounding("'").removeSurrounding("\""))
+                        else -> {
+                            val cmd = intent.getStringExtra("cmd") ?: return@Thread
+                            val r = JSONObject().put("cmd", cmd)
+                            intent.getStringExtra("text")?.let { r.put("text", it) }
+                            intent.getStringExtra("content_desc")?.let { r.put("content_desc", it) }
+                            intent.getStringExtra("resource_id")?.let { r.put("resource_id", it) }
+                            if (intent.hasExtra("timeout_ms")) r.put("timeout_ms", intent.getLongExtra("timeout_ms", 4000L))
+                            intent.getStringExtra("package")?.let { r.put("package", it) }
+                            if (intent.hasExtra("x")) r.put("x", intent.getIntExtra("x", -1))
+                            if (intent.hasExtra("y")) r.put("y", intent.getIntExtra("y", -1))
+                            if (intent.hasExtra("scale")) r.put("scale", intent.getStringExtra("scale")?.toDoubleOrNull() ?: 0.6)
+                            if (intent.hasExtra("quality")) r.put("quality", intent.getIntExtra("quality", 75))
+                            intent.getStringExtra("roi")?.let { r.put("roi", it) }
+                            intent.getStringExtra("command")?.let { r.put("command", it) }
+                            if (intent.hasExtra("on")) r.put("on", intent.getBooleanExtra("on", false))
+                            intent.getStringExtra("url")?.let { r.put("url", it) }
+                            intent.getStringExtra("filename")?.let { r.put("filename", it) }
+                            intent.getStringExtra("sha256")?.let { r.put("sha256", it) }
+                            if (intent.hasExtra("bytes")) r.put("bytes", intent.getLongExtra("bytes", 0L))
+                            intent.getStringExtra("path")?.let { r.put("path", it) }
+                            r
+                        }
+                    }
+                    val rawCmd = req.optString("cmd", "")
+                    cmdTag = when {
+                        req.has("protocol_version") && rawCmd.isNotEmpty() -> "v2_$rawCmd"
+                        rawCmd.isNotEmpty() -> rawCmd
+                        else -> "unknown"
+                    }
+
+                    if (rawCmd !in AgentCommand.SERVICE_FREE_COMMANDS) {
+                        var ready = AgentAccessibilityService.instance?.isServiceReady() == true
+                        var attempts = 0
+                        while (!ready && attempts < 6) {
+                            Thread.sleep(500)
+                            attempts++
+                            ready = AgentAccessibilityService.instance?.isServiceReady() == true
+                        }
                     }
                     val resp = AgentCommand.execute(req)
                     ResultStore.write(context, cmdTag, resp.toString())
                 } catch (t: Throwable) {
                     Log.e("GoAgent", "Async CMD execution failed: ${t.message}", t)
+                    val errJson = JSONObject().put("ok", false).put("error", "${t.javaClass.simpleName}: ${t.message}")
+                    ResultStore.write(context, cmdTag, errJson.toString())
                 } finally {
                     try {
                         pending.finish()

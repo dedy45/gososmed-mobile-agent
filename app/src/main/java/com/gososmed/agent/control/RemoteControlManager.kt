@@ -95,6 +95,7 @@ object RemoteControlManager {
                 val p = parseCoords(arg, svc)
                 val x = p.first.toInt()
                 val y = p.second.toInt()
+                if (x < 0 || y < 0) return false
                 var handled = false
                 if (shell.status().available) {
                     val res = shell.exec("input tap $x $y")
@@ -106,7 +107,7 @@ object RemoteControlManager {
                 }
                 if (!handled && svc != null) {
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        svc.tap(x, y)
+                        try { svc.tap(x, y) } catch (t: Throwable) { Log.w(TAG, "svc.tap error: ${t.message}") }
                     }
                     handled = true
                 }
@@ -117,6 +118,7 @@ object RemoteControlManager {
                 if (svc == null && !shell.status().available) return false
                 val p = parseCoords(arg, svc)
                 val x = p.first.toInt(); val y = p.second.toInt()
+                if (x < 0 || y < 0) return false
                 var handled = false
                 if (shell.status().available) {
                     val res = shell.exec("input swipe $x $y $x $y 700")
@@ -128,7 +130,7 @@ object RemoteControlManager {
                 }
                 if (!handled && svc != null) {
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        svc.swipe(x, y, x, y, 700L)
+                        try { svc.swipe(x, y, x, y, 700L) } catch (t: Throwable) { Log.w(TAG, "svc.longpress error: ${t.message}") }
                     }
                     handled = true
                 }
@@ -144,7 +146,8 @@ object RemoteControlManager {
                     val y1 = if (nums[1] in 0..10000) (nums[1] * (rh - 1)) / 10000 else nums[1]
                     val x2 = if (nums[2] in 0..10000) (nums[2] * (rw - 1)) / 10000 else nums[2]
                     val y2 = if (nums[3] in 0..10000) (nums[3] * (rh - 1)) / 10000 else nums[3]
-                    val dur = nums.getOrElse(4) { 200 }
+                    if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) return false
+                    val dur = nums.getOrElse(4) { 200 }.coerceIn(1, 10_000)
                     var handled = false
                     if (shell.status().available) {
                         val res = shell.exec("input swipe $x1 $y1 $x2 $y2 $dur")
@@ -156,7 +159,7 @@ object RemoteControlManager {
                     }
                     if (!handled && svc != null) {
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            svc.swipe(x1, y1, x2, y2, dur.toLong())
+                            try { svc.swipe(x1, y1, x2, y2, dur.toLong()) } catch (t: Throwable) { Log.w(TAG, "svc.swipe error: ${t.message}") }
                         }
                         handled = true
                     }
@@ -205,20 +208,19 @@ object RemoteControlManager {
                 }
             }
             "text" -> {
-                if (svc == null) return false
                 val shell = PrivilegedShellHolder.get()
                 if (shell.status().available) {
-                    val escaped = arg.replace(" ", "%s").replace("'", "\\'")
-                    val res = shell.exec("input text '$escaped'")
+                    val qText = com.gososmed.agent.capture.LocalWebServer.shellQuote(arg.replace(" ", "%s"))
+                    val res = shell.exec("input text $qText")
                     if (res.ok) return true
                 }
-                svc.setText(arg)
+                svc?.setText(arg) ?: false
             }
             "clipboard" -> {
                 val shell = PrivilegedShellHolder.get()
                 if (shell.status().available) {
-                    val escaped = arg.replace("'", "\\'")
-                    shell.exec("cmd clipboard set-text '$escaped'")
+                    val qClip = com.gososmed.agent.capture.LocalWebServer.shellQuote(arg)
+                    shell.exec("cmd clipboard set-text $qClip")
                     true
                 } else false
             }

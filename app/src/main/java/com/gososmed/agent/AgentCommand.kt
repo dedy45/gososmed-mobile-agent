@@ -206,7 +206,7 @@ object AgentCommand {
                 return runBlocking { executeV2(req) }
             }
         }
-        val id = req.optInt("id", -1)
+        val id = req.optLong("id", -1L)
         val cmd = req.optString("cmd", "")
         val resp = JSONObject()
         resp.put("id", id)
@@ -304,11 +304,8 @@ object AgentCommand {
         onObservePayload: (ObserveBinaryPayload) -> Unit = {}
     ): JSONObject {
         val startTime = System.currentTimeMillis()
-        val v2Req = ProtocolV2.Request.fromJson(req)
-        val requestId = v2Req.requestId
-        val cmd = v2Req.cmd
-        val args = v2Req.args
-        if (requestId.isBlank()) {
+        val rawRequestId = if (req.has("request_id") && !req.isNull("request_id")) req.optString("request_id", "") else ""
+        if (rawRequestId.isBlank()) {
             val timing = ProtocolV2.Timing.create(startTime)
             return ProtocolV2.Response.error(
                 requestId = "",
@@ -317,6 +314,10 @@ object AgentCommand {
                 timing = timing
             ).toJson()
         }
+        val v2Req = ProtocolV2.Request.fromJson(req)
+        val requestId = v2Req.requestId
+        val cmd = v2Req.cmd
+        val args = v2Req.args
 
         val registered = CommandCancellationRegistry.register(requestId, v2Req.deadlineMs, startTime)
         if (!registered) {
@@ -443,7 +444,7 @@ object AgentCommand {
                 }
 
                 ProtocolV2.Commands.RESOLVE -> {
-                    val snapshotId = if (args.has("snapshot_id")) args.getString("snapshot_id") else null
+                    val snapshotId = if (args.has("snapshot_id") && !args.isNull("snapshot_id")) args.getString("snapshot_id") else null
                     val registeredSnapshot = if (snapshotId != null) {
                         val snap = SnapshotRegistry.get(snapshotId)
                         if (snap == null) {
@@ -461,9 +462,11 @@ object AgentCommand {
                         snap
                     } else null
 
-                    val query = if (args.has("selector")) SelectorQuery.fromJson(args.getJSONObject("selector")) else SelectorQuery.fromJson(args)
+                    val selectorObj = args.optJSONObject("selector")
+                    val query = if (selectorObj != null) SelectorQuery.fromJson(selectorObj) else SelectorQuery.fromJson(args)
                     val nodesList = mutableListOf<SnapshotNode>()
-                    if (args.has("nodes")) {
+                    var effectiveSnapshot = registeredSnapshot
+                    if (args.has("nodes") && !args.isNull("nodes")) {
                         val rawNodesArr = args.optJSONArray("nodes") ?: org.json.JSONArray()
                         for (i in 0 until rawNodesArr.length()) {
                             nodesList.add(SnapshotNode.fromJson(rawNodesArr.getJSONObject(i)))
@@ -473,12 +476,13 @@ object AgentCommand {
                     } else {
                         val latest = SnapshotRegistry.getLatest()
                         if (latest != null) {
+                            effectiveSnapshot = latest
                             nodesList.addAll(latest.nodes)
                         }
                     }
 
-                    val displayW = registeredSnapshot?.display?.width ?: 1080
-                    val displayH = registeredSnapshot?.display?.height ?: 2400
+                    val displayW = effectiveSnapshot?.display?.width ?: 1080
+                    val displayH = effectiveSnapshot?.display?.height ?: 2400
                     val resolveResult = DeterministicResolver.resolve(
                         query = query,
                         nodes = nodesList,
@@ -758,8 +762,9 @@ object AgentCommand {
                     }
                     val timeoutMs = args.optLong("timeout_ms", 5000L)
                     val pollIntervalMs = ProtocolV2.clampPollInterval(args.optLong("poll_interval_ms", ProtocolV2.DEFAULT_POLL_INTERVAL_MS))
-                    val expectedPackage = if (args.has("expected_package")) args.getString("expected_package") else null
-                    val postQuery = if (args.has("postcondition")) SelectorQuery.fromJson(args.getJSONObject("postcondition")) else null
+                    val expectedPackage = if (args.has("expected_package") && !args.isNull("expected_package")) args.getString("expected_package") else null
+                    val postObj = args.optJSONObject("postcondition")
+                    val postQuery = if (postObj != null) SelectorQuery.fromJson(postObj) else null
                     val displayProvider = SnapshotCollector.AndroidDisplayInfoProvider(svc, svc)
                     val treeSource = WindowRootCollector.AndroidWindowTreeSource(svc)
 
@@ -773,9 +778,6 @@ object AgentCommand {
                         pollIntervalMs = pollIntervalMs,
                         isCancelled = { CommandCancellationRegistry.isCancelled(requestId) },
                         snapshotProvider = {
-                            if (CommandCancellationRegistry.isCancelled(requestId)) {
-                                throw kotlinx.coroutines.CancellationException("cancelled")
-                            }
                             SnapshotCollector.capture(displayProvider, treeSource)
                         }
                     )
@@ -829,7 +831,211 @@ object AgentCommand {
                         ).toJson()
                     }
                 }
-                "setDisplayPower" -> {
+                ProtocolV2.Commands.SET_CLIPBOARD -> {
+                    val ctx = appContext()
+                    val timing = ProtocolV2.Timing.create(startTime)
+                    if (ctx == null) {
+                        ProtocolV2.Response.error(
+                            requestId = requestId,
+                            reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                            result = JSONObject().put("error", "application_context_not_available"),
+                            timing = timing
+                        ).toJson()
+                    } else {
+                        val text = args.optString("text", "")
+                        val ok = NodeActionExecutor.setClipboard(ctx, text)
+                        if (ok) {
+                            ProtocolV2.Response.success(
+                                requestId = requestId,
+                                result = JSONObject().put("length", text.length),
+                                timing = timing
+                            ).toJson()
+                        } else {
+                            ProtocolV2.Response.error(
+                                requestId = requestId,
+                                reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                                result = JSONObject().put("error", "set_clipboard_failed"),
+                                timing = timing
+                            ).toJson()
+                        }
+                    }
+                }
+                ProtocolV2.Commands.COPY_TEXT -> {
+                    val svc = AgentAccessibilityService.instance
+                    if (svc == null) {
+                        ProtocolV2.Response.error(
+                            requestId = requestId,
+                            reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                            result = JSONObject().put("error", "accessibility_not_ready"),
+                            timing = ProtocolV2.Timing.create(startTime)
+                        ).toJson()
+                    } else {
+                        val targetNodeId = args.optString("node_id", "").ifBlank { null }
+                        val (ok, copiedText) = NodeActionExecutor.copyText(svc, targetNodeId)
+                        val timing = ProtocolV2.Timing.create(startTime)
+                        if (ok) {
+                            ProtocolV2.Response.success(
+                                requestId = requestId,
+                                result = JSONObject().put("text", copiedText),
+                                timing = timing
+                            ).toJson()
+                        } else {
+                            ProtocolV2.Response.error(
+                                requestId = requestId,
+                                reasonCode = ProtocolV2.ReasonCodes.NO_NODE,
+                                result = JSONObject().put("error", "copy_text_no_target"),
+                                timing = timing
+                            ).toJson()
+                        }
+                    }
+                }
+                ProtocolV2.Commands.PASTE_TEXT -> {
+                    val svc = AgentAccessibilityService.instance
+                    if (svc == null) {
+                        ProtocolV2.Response.error(
+                            requestId = requestId,
+                            reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                            result = JSONObject().put("error", "accessibility_not_ready"),
+                            timing = ProtocolV2.Timing.create(startTime)
+                        ).toJson()
+                    } else {
+                        val targetNodeId = args.optString("node_id", "").ifBlank { null }
+                        val ok = NodeActionExecutor.pasteText(svc, targetNodeId)
+                        val timing = ProtocolV2.Timing.create(startTime)
+                        if (ok) {
+                            ProtocolV2.Response.success(
+                                requestId = requestId,
+                                result = JSONObject().put("action_performed", true),
+                                timing = timing
+                            ).toJson()
+                        } else {
+                            ProtocolV2.Response.error(
+                                requestId = requestId,
+                                reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                                result = JSONObject().put("action_performed", false),
+                                timing = timing
+                            ).toJson()
+                        }
+                    }
+                }
+                ProtocolV2.Commands.ERASE_TEXT -> {
+                    val svc = AgentAccessibilityService.instance
+                    if (svc == null) {
+                        ProtocolV2.Response.error(
+                            requestId = requestId,
+                            reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                            result = JSONObject().put("error", "accessibility_not_ready"),
+                            timing = ProtocolV2.Timing.create(startTime)
+                        ).toJson()
+                    } else {
+                        val chars = args.optInt("characters", 1).coerceIn(1, 500)
+                        val ok = NodeActionExecutor.eraseText(svc, chars)
+                        val timing = ProtocolV2.Timing.create(startTime)
+                        if (ok) {
+                            ProtocolV2.Response.success(
+                                requestId = requestId,
+                                result = JSONObject().put("erased_count", chars),
+                                timing = timing
+                            ).toJson()
+                        } else {
+                            ProtocolV2.Response.error(
+                                requestId = requestId,
+                                reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                                result = JSONObject().put("erased_count", 0),
+                                timing = timing
+                            ).toJson()
+                        }
+                    }
+                }
+                ProtocolV2.Commands.SCAN_MEDIA, ProtocolV2.Commands.ADD_MEDIA -> {
+                    val ctx = appContext()
+                    val path = args.optString("path", "")
+                    val timingNow = ProtocolV2.Timing.create(startTime)
+                    if (ctx == null) {
+                        ProtocolV2.Response.error(
+                            requestId = requestId,
+                            reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                            result = JSONObject().put("error", "application_context_not_available"),
+                            timing = timingNow
+                        ).toJson()
+                    } else if (path.isBlank()) {
+                        ProtocolV2.Response.error(
+                            requestId = requestId,
+                            reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                            result = JSONObject().put("error", "scanMedia requires path"),
+                            timing = timingNow
+                        ).toJson()
+                    } else {
+                        val timeout = args.optLong("timeout_ms", 5000L).coerceAtMost(v2Req.deadlineMs)
+                        val scanRes = MediaStager.scanMedia(ctx, path, timeout)
+                        val inner = scanRes.optJSONObject("result") ?: JSONObject()
+                        val timing = ProtocolV2.Timing.create(startTime)
+                        if (scanRes.optBoolean("ok", false)) {
+                            ProtocolV2.Response.success(
+                                requestId = requestId,
+                                result = inner,
+                                timing = timing
+                            ).toJson()
+                        } else {
+                            val reasonCode = if (inner.optString("reason") == "scan_timeout") {
+                                ProtocolV2.ReasonCodes.TIMEOUT
+                            } else {
+                                ProtocolV2.ReasonCodes.ACTION_REJECTED
+                            }
+                            ProtocolV2.Response.error(
+                                requestId = requestId,
+                                reasonCode = reasonCode,
+                                result = inner,
+                                timing = timing
+                            ).toJson()
+                        }
+                    }
+                }
+                ProtocolV2.Commands.WAIT_FOR_SETTLE -> {
+                    val svc = AgentAccessibilityService.instance
+                    if (svc == null) {
+                        ProtocolV2.Response.error(
+                            requestId = requestId,
+                            reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                            result = JSONObject().put("error", "accessibility_not_ready"),
+                            timing = ProtocolV2.Timing.create(startTime)
+                        ).toJson()
+                    } else {
+                        val timeoutMs = args.optLong("timeout_ms", 5000L).coerceAtMost(v2Req.deadlineMs)
+                        val settleMs = args.optLong("settle_ms", 500L).coerceIn(50L, timeoutMs.coerceAtLeast(50L))
+                        val pollIntervalMs = ProtocolV2.clampPollInterval(args.optLong("poll_interval_ms", 100L))
+                        val displayProvider = SnapshotCollector.AndroidDisplayInfoProvider(svc, svc)
+                        val treeSource = WindowRootCollector.AndroidWindowTreeSource(svc)
+                        val settleRes = ScreenTransitionVerifier.waitForSettle(
+                            timeoutMs = timeoutMs,
+                            settleMs = settleMs,
+                            pollIntervalMs = pollIntervalMs,
+                            isCancelled = { CommandCancellationRegistry.isCancelled(requestId) },
+                            snapshotProvider = { SnapshotCollector.capture(displayProvider, treeSource) }
+                        )
+                        val timing = ProtocolV2.Timing.create(startTime)
+                        if (settleRes.settled) {
+                            ProtocolV2.Response.success(
+                                requestId = requestId,
+                                result = settleRes.toJson(),
+                                timing = timing
+                            ).toJson()
+                        } else {
+                            val code = if (settleRes.reason == ProtocolV2.ReasonCodes.CANCELLED) {
+                                ProtocolV2.ReasonCodes.CANCELLED
+                            } else {
+                                ProtocolV2.ReasonCodes.TIMEOUT
+                            }
+                            ProtocolV2.Response.error(
+                                requestId = requestId,
+                                reasonCode = code,
+                                result = settleRes.toJson(),
+                                timing = timing
+                            ).toJson()
+                        }
+                    }
+                }
+                ProtocolV2.Commands.SET_DISPLAY_POWER -> {
                     val on = args.optBoolean("on", false)
                     com.gososmed.agent.headless.DisplayPowerManager.setDisplayPower(on)
                     val timing = ProtocolV2.Timing.create(startTime)
@@ -855,6 +1061,7 @@ object AgentCommand {
         }
     }
 
+    @Volatile
     private var lastScreenshotLogAt = 0L
     private const val SCREENSHOT_LOG_INTERVAL_MS = 30_000L
 
@@ -1018,11 +1225,11 @@ object AgentCommand {
                     resp.put("ok", false).put("error", "application context not available")
                 } else {
                     val result = MediaStager.cleanStagedMedia(ctx)
-                    resp.put("ok", result.optBoolean("ok", false))
-                    if (result.optBoolean("ok", false)) {
-                        resp.put("result", result)
-                    } else {
-                        resp.put("error", result.optString("error", "cleanupMedia failed"))
+                    val isOk = result.optBoolean("ok", false)
+                    resp.put("ok", isOk)
+                    resp.put("result", result)
+                    if (!isOk) {
+                        resp.put("error", result.optString("error", result.optString("message", "cleanupMedia failed")))
                     }
                 }
             }
@@ -1074,7 +1281,8 @@ object AgentCommand {
                 com.gososmed.agent.capture.LocalWebServer.start(
                     port = com.gososmed.agent.capture.LocalWebServer.DEFAULT_PORT,
                     hostIp = detectedIp,
-                    context = ctx
+                    context = ctx,
+                    source = com.gososmed.agent.capture.LocalWebServer.StartSource.REMOTE_COMMAND
                 )
                 resp.put("ok", true).put("result", JSONObject().put("url", com.gososmed.agent.capture.LocalWebServer.getLocalUrl()))
             }
@@ -1428,25 +1636,27 @@ object AgentCommand {
             CMD_REPLACE_TEXT -> {
                 val text = req.optString("text", "")
                 val submit = req.optBoolean("submit", false)
-                // 1) Set text baru via Accessibility
                 val ok = svc.setText(text)
-                // 2) Jika submit == true: kirim keyevent ENTER (66) untuk submit/search form
-                val shell = PrivilegedShellHolder.get()
-                if (submit) {
-                    if (shell.status().connected) {
-                        shell.exec("input keyevent 66", 1000L) // KEYCODE_ENTER
-                    }
-                } else {
-                    // Jika tidak submit, turunkan keyboard virtual via keyevent BACK (4)
-                    if (shell.status().connected) {
-                        shell.exec("input keyevent 4", 1000L)
+                if (ok) {
+                    val shell = PrivilegedShellHolder.get()
+                    if (submit) {
+                        if (shell.status().connected) {
+                            shell.exec("input keyevent 66", 1000L)
+                        }
+                    } else {
+                        if (shell.status().connected) {
+                            shell.exec("input keyevent 4", 1000L)
+                        }
                     }
                 }
                 resp.put("ok", ok)
+                if (!ok) {
+                    resp.put("error", "setText failed: no editable node found")
+                }
                 resp.put("result", JSONObject().apply {
                     put("replaced", ok)
-                    put("submitted", submit)
-                    put("keyboard_dismissed", !submit)
+                    put("submitted", ok && submit)
+                    put("keyboard_dismissed", ok && !submit)
                 })
             }
             CMD_ANNOTATED_SCREENSHOT -> {

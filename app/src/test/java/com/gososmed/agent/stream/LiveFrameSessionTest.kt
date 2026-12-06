@@ -282,4 +282,36 @@ class LiveFrameSessionTest {
             session.stop()
         }
     }
+
+    @Test
+    fun testAutoStopsWhenConsecutiveAckTimeoutsExceeded() {
+        runBlocking {
+            val captureProvider = LiveFrameSession.FrameCaptureProvider {
+                AgentAccessibilityService.RawScreenshotResult(
+                    bytes = dummyJpeg,
+                    width = 480,
+                    height = 800
+                )
+            }
+            val frameSender = LiveFrameSession.FrameSender { _, _ -> }
+            val testScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+            val session = LiveFrameSession(
+                captureProvider = captureProvider,
+                frameSender = frameSender,
+                scope = testScope,
+                flow = FrameFlow(maxInFlight = 1, ackTimeoutMs = 30L),
+                maxConsecutiveAckTimeouts = 2
+            )
+
+            val res = session.start(LiveFrameSession.SessionConfig(sessionId = "sess_unacked", fps = 2.0))
+            assertTrue(res.ok)
+            assertTrue(session.isRunning)
+
+            val deadline = System.currentTimeMillis() + 3_500L
+            while (session.isRunning && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(50L)
+            }
+            assertFalse("LiveFrameSession must auto-stop when consecutive ACK timeouts exceed threshold", session.isRunning)
+        }
+    }
 }

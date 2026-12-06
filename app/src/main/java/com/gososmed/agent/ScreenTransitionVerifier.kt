@@ -287,7 +287,7 @@ object ScreenTransitionVerifier {
         val reason: String? = null
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
-            put("ok", true)
+            put("ok", settled)
             put("settled", settled)
             put("duration_ms", durationMs)
             if (treeHash != null) put("tree_hash", treeHash)
