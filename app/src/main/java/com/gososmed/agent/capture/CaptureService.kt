@@ -213,7 +213,8 @@ class CaptureService : Service() {
                     }
                 }
             }
-            handler.postDelayed(this, 1000L)
+            val nextDelay = if (LocalWebServer.hasClients) 2000L else 5000L
+            handler.postDelayed(this, nextDelay)
         }
     }
 
@@ -235,6 +236,8 @@ class CaptureService : Service() {
                     startAudioCapture(p)
                 }
             }
+        } else if (!enabled) {
+            handler.post { stopAudioCapture() }
         }
     }
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -645,6 +648,16 @@ class CaptureService : Service() {
         return bytes
     }
 
+    private fun stopAudioCapture() {
+        val at = audioThread
+        audioThread = null
+        at?.interrupt()
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { at?.join(250) } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
+        audioRecord = null
+    }
+
     private fun release() {
         activeCodec = null
         handler.removeCallbacks(watchdogTicker)
@@ -662,13 +675,7 @@ class CaptureService : Service() {
         inputSurface = null
         currentConfigKey = ""
         LocalWebServer.cachedConfig = null
-        val at = audioThread
-        audioThread = null
-        at?.interrupt()
-        try { audioRecord?.stop() } catch (_: Exception) {}
-        try { at?.join(250) } catch (_: Exception) {}
-        try { audioRecord?.release() } catch (_: Exception) {}
-        audioRecord = null
+        stopAudioCapture()
     }
 
     private fun startAudioCapture(p: MediaProjection) {
@@ -738,6 +745,7 @@ class CaptureService : Service() {
     }
     override fun onDestroy() {
         instance = null
+        try { LocalWebServer.stop() } catch (_: Throwable) {}
         synchronized(this) {
             try {
                 if (wakeLock?.isHeld == true) {

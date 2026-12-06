@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 66 = 1.2.23-dev.3 (DEV) — Eliminate BouncyCastle dynamic version ranges & Maven Central 429 in CI.
-        versionCode = 66
-        versionName = "1.2.23-dev.3"
+        // versionCode 67 = 1.2.23-dev.4 (DEV) — On-demand power leases, honest diagnostics (:8765 & Anti-Deteksi), and honest RAM/thermal telemetry.
+        versionCode = 67
+        versionName = "1.2.23-dev.4"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.

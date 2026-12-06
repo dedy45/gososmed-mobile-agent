@@ -94,4 +94,136 @@ data class HealthReport(
         appendLine("LOG ERROR TERAKHIR")
         appendLine(errorsText())
     }
+
+    data class HealthInputs(
+        val a11yAlive: Boolean,
+        val a11yReady: Boolean,
+        val a11yEnabled: Boolean,
+        val wsConnected: Boolean,
+        val overlayOk: Boolean,
+        val batteryFree: Boolean,
+        val notifGranted: Boolean,
+        val adbAvailable: Boolean,
+        val adbConnected: Boolean,
+        val adbPaired: Boolean,
+        val adbUid: Int,
+        val adbPort: Int,
+        val phantomDisabled: Boolean,
+        val imeRegistered: Boolean,
+        val localServerRunning: Boolean,
+        val localServerPinActive: Boolean,
+        val localServerClients: Int,
+        val localServerTriggeredRemotely: Boolean,
+        val captureAlive: Boolean,
+        val errorLines: List<String>
+    )
+
+    companion object {
+        fun fromInputs(inputs: HealthInputs): HealthReport {
+            val isAdbTrulyConnected = inputs.adbAvailable && inputs.adbConnected && inputs.adbUid >= 0
+            val items = listOf(
+                HealthItem(
+                    name = "Aksesibilitas",
+                    ok = inputs.a11yAlive && inputs.a11yReady,
+                    detail = when {
+                        !inputs.a11yAlive && !inputs.a11yEnabled -> "belum aktif"
+                        !inputs.a11yAlive -> "layanan terhenti (OS restart)"
+                        inputs.a11yReady -> "aktif & siap"
+                        else -> "aktif, layar belum terbaca"
+                    },
+                    isOptional = false,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "WebSocket Server",
+                    ok = inputs.wsConnected,
+                    detail = if (inputs.wsConnected) "tersambung" else "terputus",
+                    isOptional = false,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "Izin Overlay",
+                    ok = inputs.overlayOk,
+                    detail = if (inputs.overlayOk) "diberikan" else "belum diberikan",
+                    isOptional = false,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "Optimasi Baterai",
+                    ok = inputs.batteryFree,
+                    detail = if (inputs.batteryFree) "tanpa batasan ✓" else "dibatasi sistem",
+                    isOptional = false,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "Izin Notifikasi",
+                    ok = inputs.notifGranted,
+                    detail = if (inputs.notifGranted) "diizinkan ✓" else "belum diizinkan",
+                    isOptional = false,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "Anti-Deteksi",
+                    ok = isAdbTrulyConnected,
+                    detail = if (isAdbTrulyConnected) {
+                        "siap (via ADB uid ${inputs.adbUid})"
+                    } else {
+                        "nonaktif (butuh ADB Wireless)"
+                    },
+                    isOptional = true,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "Phantom Guard",
+                    ok = isAdbTrulyConnected && inputs.phantomDisabled,
+                    detail = when {
+                        !isAdbTrulyConnected -> "nonaktif (butuh ADB Wireless)"
+                        inputs.phantomDisabled -> "aktif (anti-kill)"
+                        else -> "standar"
+                    },
+                    isOptional = true,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "ADB Wireless",
+                    ok = isAdbTrulyConnected,
+                    detail = when {
+                        isAdbTrulyConnected -> "aktif (uid ${inputs.adbUid}, port ${if (inputs.adbPort > 0) inputs.adbPort else "lokal"})"
+                        inputs.adbPaired -> "terputus (Opsi Pengembang mati)"
+                        else -> "belum dipasangkan (opsional)"
+                    },
+                    isOptional = true,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "Keyboard Virtual",
+                    ok = inputs.imeRegistered,
+                    detail = if (inputs.imeRegistered) "aktif & terdaftar (Maestro-parity) ✓" else "belum diaktifkan (opsional)",
+                    isOptional = true,
+                    category = HealthCategory.CORE
+                ),
+                HealthItem(
+                    name = "Server Lokal",
+                    ok = inputs.localServerRunning,
+                    detail = if (inputs.localServerRunning) {
+                        val origin = if (inputs.localServerTriggeredRemotely) "dipicu remote" else "manual"
+                        val pinStr = if (inputs.localServerPinActive) "aktif" else "nonaktif"
+                        "port 8765 aktif ($origin, ${inputs.localServerClients} klien, PIN $pinStr)"
+                    } else {
+                        "nonaktif (port 8765 tertutup)"
+                    },
+                    isOptional = true,
+                    category = HealthCategory.REMOTE_CONTROL
+                ),
+                HealthItem(
+                    name = "Capture Layar",
+                    ok = inputs.captureAlive,
+                    detail = if (inputs.captureAlive) "streaming aktif" else "nonaktif (switch off)",
+                    isOptional = true,
+                    category = HealthCategory.REMOTE_CONTROL
+                )
+            )
+            return HealthReport(items, inputs.errorLines)
+        }
+    }
 }

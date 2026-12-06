@@ -1,5 +1,6 @@
 package com.gososmed.agent
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -8,12 +9,24 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.Build
+import android.os.Debug
+import android.os.PowerManager
+import java.util.Locale
 
 /**
  * Mengumpulkan data telemetri kesehatan fisik perangkat secara live
- * (Baterai, Suhu, Jaringan, dan deteksi platform sosial media terpasang).
+ * (Baterai, Suhu, Termal OS, RAM Agent PSS vs RAM Sistem, Jaringan, dan deteksi platform sosial media terpasang).
  */
 object DeviceTelemetryHelper {
+
+    enum class ThermalLevel {
+        NORMAL,
+        WARM,
+        HOT,
+        THROTTLING,
+        CRITICAL
+    }
 
     data class TelemetrySnapshot(
         val batteryPct: Int,
@@ -25,8 +38,53 @@ object DeviceTelemetryHelper {
         val isInstagramInstalled: Boolean,
         val isFacebookInstalled: Boolean,
         val isThreadsInstalled: Boolean,
-        val isYoutubeInstalled: Boolean
+        val isYoutubeInstalled: Boolean,
+        val agentPssKb: Int = -1,
+        val agentJavaHeapMb: Int = -1,
+        val systemRamUsedBytes: Long = -1L,
+        val systemRamTotalBytes: Long = -1L,
+        val cpuCores: Int = Runtime.getRuntime().availableProcessors(),
+        val thermalLevel: ThermalLevel = ThermalLevel.NORMAL,
+        val powerLeaseActive: Boolean = false
     )
+
+    internal fun classifyThermalStatus(androidThermalStatus: Int?, batteryTempC: Float): ThermalLevel {
+        if (androidThermalStatus != null && androidThermalStatus >= 0) {
+            return when {
+                androidThermalStatus >= 4 -> ThermalLevel.CRITICAL
+                androidThermalStatus == 3 -> ThermalLevel.THROTTLING
+                androidThermalStatus == 2 -> ThermalLevel.HOT
+                androidThermalStatus == 1 -> ThermalLevel.WARM
+                else -> when {
+                    batteryTempC >= 40.0f -> ThermalLevel.HOT
+                    batteryTempC >= 37.0f -> ThermalLevel.WARM
+                    else -> ThermalLevel.NORMAL
+                }
+            }
+        }
+        return when {
+            batteryTempC >= 43.0f -> ThermalLevel.CRITICAL
+            batteryTempC >= 40.0f -> ThermalLevel.HOT
+            batteryTempC >= 37.0f -> ThermalLevel.WARM
+            else -> ThermalLevel.NORMAL
+        }
+    }
+
+    internal fun formatAgentRam(pssKb: Int, heapMb: Int): String = when {
+        pssKb > 0 && heapMb >= 0 -> "${pssKb / 1024} MB (Heap $heapMb MB)"
+        pssKb > 0 -> "${pssKb / 1024} MB"
+        heapMb >= 0 -> "Heap $heapMb MB"
+        else -> "N/A"
+    }
+
+    internal fun formatSystemRam(usedBytes: Long, totalBytes: Long): String {
+        if (totalBytes <= 0L || usedBytes < 0L) return "N/A"
+        val gbDiv = 1024.0 * 1024.0 * 1024.0
+        val totalGb = totalBytes.toDouble() / gbDiv
+        val usedGb = usedBytes.toDouble() / gbDiv
+        val pct = ((usedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+        return String.format(Locale.US, "%.1f / %.1f GB (%d%%)", usedGb, totalGb, pct)
+    }
 
     fun getSnapshot(context: Context): TelemetrySnapshot {
         // 1. Baterai & Suhu
@@ -41,7 +99,37 @@ object DeviceTelemetryHelper {
         val tempRaw = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
         val tempCelsius = tempRaw / 10.0f
 
-        // 2. Info Jaringan & Wi-Fi (defensif terhadap SecurityException / OEM)
+        // 2. RAM proses GoSosmed (PSS nyata) & RAM OS keseluruhan (terpisah jelas)
+        val agentPssKb = resolveAgentPssKb()
+        val rt = Runtime.getRuntime()
+        val agentJavaHeapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(0)
+        var sysUsedBytes = -1L
+        var sysTotalBytes = -1L
+        try {
+            val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am != null) {
+                val mi = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                sysTotalBytes = mi.totalMem
+                sysUsedBytes = (mi.totalMem - mi.availMem).coerceAtLeast(0L)
+            }
+        } catch (_: Throwable) {}
+
+        // 3. Status termal OS + lease daya aktif
+        val androidThermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.currentThermalStatus
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+        val thermalLevel = classifyThermalStatus(androidThermalStatus, tempCelsius)
+        val powerLeaseActive = AgentForegroundService.instance?.isPowerLeaseActive() == true
+
+        // 4. Info Jaringan & Wi-Fi (defensif terhadap SecurityException / OEM)
         val wifiSsid = try {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
@@ -59,10 +147,10 @@ object DeviceTelemetryHelper {
         } catch (_: Throwable) {
             "Terhubung Wi-Fi"
         }
-        // 3. Latensi Ping real-time
+        // 5. Latensi Ping real-time
         val pingLatency = AgentWsClient.lastPingLatencyMs
 
-        // 4. Deteksi aplikasi terpasang (cache 60 detik agar ticker UI tidak memicu 5 Binder IPC tiap 1.5s)
+        // 6. Deteksi aplikasi terpasang (cache 60 detik agar ticker UI tidak memicu 5 Binder IPC)
         val apps = resolveInstalledApps(context)
 
         return TelemetrySnapshot(
@@ -75,8 +163,39 @@ object DeviceTelemetryHelper {
             isInstagramInstalled = apps.instagram,
             isFacebookInstalled = apps.facebook,
             isThreadsInstalled = apps.threads,
-            isYoutubeInstalled = apps.youtube
+            isYoutubeInstalled = apps.youtube,
+            agentPssKb = agentPssKb,
+            agentJavaHeapMb = agentJavaHeapMb,
+            systemRamUsedBytes = sysUsedBytes,
+            systemRamTotalBytes = sysTotalBytes,
+            cpuCores = rt.availableProcessors(),
+            thermalLevel = thermalLevel,
+            powerLeaseActive = powerLeaseActive
         )
+    }
+
+    private const val PSS_CACHE_TTL_MS = 6_000L
+    @Volatile private var cachedPssAtMs: Long = 0L
+    @Volatile private var cachedPssKb: Int = -1
+
+    private fun resolveAgentPssKb(): Int {
+        val now = System.currentTimeMillis()
+        val cached = cachedPssKb
+        if (cached > 0 && now - cachedPssAtMs < PSS_CACHE_TTL_MS) {
+            return cached
+        }
+        return try {
+            val info = Debug.MemoryInfo()
+            Debug.getMemoryInfo(info)
+            val pss = info.totalPss
+            if (pss > 0) {
+                cachedPssKb = pss
+                cachedPssAtMs = now
+            }
+            pss
+        } catch (_: Throwable) {
+            cached
+        }
     }
 
     private data class InstalledAppsCache(

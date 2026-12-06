@@ -66,8 +66,8 @@ class AgentWsClient(
         private const val TAG = "GoAgentWS"
         private const val RECONNECT_BASE_MS = 2000L
         private const val RECONNECT_MAX_MS = 30000L
-        private const val HEARTBEAT_MS = 10000L // Dinamis 10 detik
-        private const val PING_INTERVAL_MS = 15000L
+        private const val HEARTBEAT_MS = 20000L // Backend read deadline 45s
+        private const val PING_INTERVAL_MS = 25000L
         private const val MAX_MISSED_PONGS = 2
 
         @Volatile var lastPingLatencyMs: Long = -1L
@@ -211,7 +211,10 @@ class AgentWsClient(
                     socket.send(rawBytes.toByteString())
                 }
             },
-            scope = scope
+            scope = scope,
+            onFrameActivity = {
+                AgentForegroundService.instance?.bumpPowerLease("live_frame")
+            }
         )
     }
 
@@ -377,6 +380,7 @@ class AgentWsClient(
                         val cmdName = obj.optString("cmd", "")
                         val args = obj.optJSONObject("args") ?: JSONObject()
                         val reqId = obj.optString("request_id", "")
+                        val trackLease = cmdName != AgentCommand.CMD_PING
                         scope.launch(Dispatchers.IO) {
                             val runV2: suspend () -> Unit = {
                                 val execResult = AgentCommand.executeV2WithBinary(obj)
@@ -390,6 +394,9 @@ class AgentWsClient(
                                 } else if (cmdName == ProtocolV2.Commands.STOP_DEBUG_FRAMES) {
                                     stopDebugStreaming(args.optString("session_id").ifEmpty { null })
                                 }
+                            }
+                            if (trackLease) {
+                                AgentForegroundService.instance?.beginPowerLease("v2:$cmdName")
                             }
                             try {
                                 val completed = kotlinx.coroutines.withTimeoutOrNull(60_000L) {
@@ -428,6 +435,10 @@ class AgentWsClient(
                                     ).toJson()
                                     webSocket.send(errResp.toString())
                                 }
+                            } finally {
+                                if (trackLease) {
+                                    AgentForegroundService.instance?.endPowerLease("v2:$cmdName")
+                                }
                             }
                         }
                         return
@@ -435,54 +446,64 @@ class AgentWsClient(
 
                     if (obj.has("cmd")) {
                         val cmdName = obj.optString("cmd", "")
+                        val trackLease = cmdName != AgentCommand.CMD_PING
                         scope.launch(Dispatchers.IO) {
-                            if (!requiresMutationMutex(cmdName)) {
-                                try {
-                                    val resp = AgentCommand.execute(obj)
-                                    webSocket.send(resp.toString())
-                                } catch (e: Exception) {
-                                    Log.w(TAG, "concurrent cmd exec error", e)
-                                    val errResp = JSONObject()
-                                        .put("id", obj.optLong("id", -1L))
-                                        .put("ok", false)
-                                        .put("error", e.message ?: e.javaClass.simpleName)
-                                    webSocket.send(errResp.toString())
-                                }
-                                return@launch
+                            if (trackLease) {
+                                AgentForegroundService.instance?.beginPowerLease("v1:$cmdName")
                             }
-
-                            val executed = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                                commandExecutionMutex.withLock {
-                                    var tries = 0
-                                    if (cmdName !in AgentCommand.SERVICE_FREE_COMMANDS) {
-                                        while (AgentAccessibilityService.instance == null && tries < 10) {
-                                            delay(200)
-                                            tries++
-                                        }
-                                    }
+                            try {
+                                if (!requiresMutationMutex(cmdName)) {
                                     try {
                                         val resp = AgentCommand.execute(obj)
                                         webSocket.send(resp.toString())
                                     } catch (e: Exception) {
-                                        Log.w(TAG, "cmd exec error", e)
+                                        Log.w(TAG, "concurrent cmd exec error", e)
                                         val errResp = JSONObject()
                                             .put("id", obj.optLong("id", -1L))
                                             .put("ok", false)
                                             .put("error", e.message ?: e.javaClass.simpleName)
                                         webSocket.send(errResp.toString())
                                     }
+                                    return@launch
                                 }
-                                true
-                            }
-                            if (executed == null) {
-                                Log.e(TAG, "Command $cmdName timed out after 30s in commandExecutionMutex")
-                                val timeoutResp = JSONObject().apply {
-                                    put("ok", false)
-                                    put("error", "command_execution_timeout_30s")
-                                    put("id", obj.optLong("id", -1L))
-                                    put("cmd", cmdName)
+
+                                val executed = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                                    commandExecutionMutex.withLock {
+                                        var tries = 0
+                                        if (cmdName !in AgentCommand.SERVICE_FREE_COMMANDS) {
+                                            while (AgentAccessibilityService.instance == null && tries < 10) {
+                                                delay(200)
+                                                tries++
+                                            }
+                                        }
+                                        try {
+                                            val resp = AgentCommand.execute(obj)
+                                            webSocket.send(resp.toString())
+                                        } catch (e: Exception) {
+                                            Log.w(TAG, "cmd exec error", e)
+                                            val errResp = JSONObject()
+                                                .put("id", obj.optLong("id", -1L))
+                                                .put("ok", false)
+                                                .put("error", e.message ?: e.javaClass.simpleName)
+                                            webSocket.send(errResp.toString())
+                                        }
+                                    }
+                                    true
                                 }
-                                webSocket.send(timeoutResp.toString())
+                                if (executed == null) {
+                                    Log.e(TAG, "Command $cmdName timed out after 30s in commandExecutionMutex")
+                                    val timeoutResp = JSONObject().apply {
+                                        put("ok", false)
+                                        put("error", "command_execution_timeout_30s")
+                                        put("id", obj.optLong("id", -1L))
+                                        put("cmd", cmdName)
+                                    }
+                                    webSocket.send(timeoutResp.toString())
+                                }
+                            } finally {
+                                if (trackLease) {
+                                    AgentForegroundService.instance?.endPowerLease("v1:$cmdName")
+                                }
                             }
                         }
                         return

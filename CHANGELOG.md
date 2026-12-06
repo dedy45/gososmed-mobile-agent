@@ -11,6 +11,26 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.23-dev.4] - 2026-12-06 (DEV)
+
+- Prerelease dev (`1.2.23-dev.4`, `versionCode = 67`) di atas `v1.2.23-dev.3` untuk uji langsung di HP fisik setelah validasi MuMuPlayer.
+- **Perbaikan Akar Penyebab Panas Berlebih & Konsumsi Daya (`PowerLeaseController.kt`, `AgentForegroundService.kt`, `AgentWsClient.kt`, `AgentAccessibilityService.kt`, `accessibility_service_config.xml`, `LiveFrameSession.kt`, `FrameFlow.kt`, `CaptureService.kt`, `LocalWebServer.kt`, `MainActivity.kt`)**:
+  - Mengganti `PARTIAL_WAKE_LOCK` + `WifiManager.WIFI_MODE_FULL_HIGH_PERF` permanen 24/7 di `AgentForegroundService` dengan lease daya *on-demand* berbasis `PowerLeaseController` (hanya aktif saat perintah WS atau streaming berjalan + tenggang 30 detik, memakai `WIFI_MODE_FULL_LOW_LATENCY` pada API 29+, dan melepas lock Wi-Fi saat idle).
+  - Mengonsolidasikan interval keepalive WebSocket (`HEARTBEAT_MS` 10s → 20s, `PING_INTERVAL_MS` 15s → 25s, masih aman di bawah deadline 45s backend), menghapus panggilan `osEnabled`/`isRestrictedBlocked` berulang saat `AgentAccessibilityService` sudah hidup, menaikkan `notificationTimeout` ke 300 ms, serta memperlambat UI ticker ke 3000 ms di executor tunggal.
+  - Mengubah thread `goso-jpeg-fallback` di `LocalWebServer` dari polling loop 500ms menjadi *event-driven wait*, menambah auto-stop idle 3 menit untuk server yang dipicu perintah remote (`CMD_START_LOCAL_SERVER`), menghentikan `AudioRecord` saat audio nonaktif di `CaptureService`, dan menambah guard auto-stop pada `LiveFrameSession` bila frame tidak di-ACK berturut-turut (`DEFAULT_MAX_CONSECUTIVE_ACK_TIMEOUTS = 10`, durasi maks 10 menit).
+- **Perbaikan Diagnostik Jujur & Sinkronisasi Switch Server Lokal :8765 (`LocalWebServer.kt`, `CaptureService.kt`, `HealthReport.kt`, `MainActivity.kt`, `AgentCommand.kt`)**:
+  - Memperbaiki `LocalWebServer.isRunning` agar memeriksa `!serverSocket.isClosed`, menutup `LocalWebServer` di `CaptureService.onDestroy()`, menandai sumber mulai server (`MANUAL_SWITCH` vs `REMOTE_COMMAND`), serta menyinkronkan switch dan subtitle Remote Controller saat port 8765 aktif.
+  - Menghapus status palsu `Anti-Deteksi` yang sebelumnya selalu hijau (`ok = true`): kini melaporkan kesiapan nyata berdasarkan koneksi Wireless ADB uid 2000 dan bersifat opsional.
+- **Pemisahan Telemetri RAM Proses vs RAM Sistem & Status Termal Jujur (`DeviceTelemetryHelper.kt`, `MainActivity.kt`, `strings.xml`)**:
+  - Memindahkan pembacaan memori ke background (`DeviceTelemetryHelper.getSnapshot`), memisahkan `RAM Agent` (Total PSS proses `com.gososmed.agent` + Heap JVM dalam MB) dari `RAM Sistem` (total penggunaan Android OS dalam GB), serta mengganti string statis CPU dengan status termal OS (`PowerManager.currentThermalStatus`) dan mode lease daya.
+- **Verifikasi & Batas Jujur (`AGENTS.md` §2.1)**:
+  - **JVM Unit Test & Lint:** `gradle testDebugUnitTest lintVitalRelease assembleDebug --no-daemon` lulus (`327/327` tes pada `46` suite, 0 error lint rilis).
+  - **Validasi MuMuPlayer (Android 15.0, `127.0.0.1:16384`):**
+    - `dumpsys power` (`Wake Locks: size=0`) & `dumpsys wifi` (`0 full high perf`, `0 full low latency`, `0 ms` active time) saat idle, CPU idle `0.0%`, 0 thread polling `goso-jpeg-fallback`.
+    - `tvTelemetryRam` menampilkan `RAM Agent : 84 MB (Heap 7 MB)` terpisah dari `RAM Sistem : 0.9 / 1.7 GB (50%)` (selaras dengan `dumpsys meminfo`: `TOTAL PSS = 86418 KB` ≈ `84 MB`), serta `tvTelemetryCpu` menampilkan `2 Core • Termal Normal • Mode Hemat`.
+    - Siklus `startLocalServer` → `stopLocalServer` menyinkronkan port `8765`/`8766`, status Diagnostik (`⚪ nonaktif` ↔ `✅ port 8765 aktif (dipicu remote, 0 klien, PIN aktif)`), serta `switchRemoteController` di Beranda (`checked=false` ↔ `checked=true`), dengan `0` error di `logcat`.
+  - **Batas Belum Terverifikasi:** Penurunan suhu baterai, `WakeLock`/`WifiLock` saat sesi otonom penuh + idle jangka panjang di chipset/Wi-Fi HP fisik nyata belum diuji — rilis ini memakai kanal `-dev` untuk diuji langsung pada HP nyata sebelum promosi ke stabil `v1.2.23`.
+
 ## [1.2.23-dev.3] - 2026-12-06 (DEV)
 
 - Prerelease dev (`1.2.23-dev.3`, `versionCode = 66`) di atas rilis stabil `v1.2.22`.

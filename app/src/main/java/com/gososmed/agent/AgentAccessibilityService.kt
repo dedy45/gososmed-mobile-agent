@@ -230,11 +230,12 @@ class AgentAccessibilityService : AccessibilityService() {
         fun healthSnapshot(): JSONObject {
             val shell = PrivilegedShellHolder.get()
             val shellStatus = shell.status()
+            val alive = isServiceAlive()
             return JSONObject().apply {
-                put("a11y_alive", isServiceAlive())
-                put("a11y_ready", isReady())
-                put("a11y_os_enabled", appContext?.let { osEnabled(it) } ?: false)
-                put("a11y_blocked", appContext?.let { isRestrictedBlocked(it) } ?: false)
+                put("a11y_alive", alive)
+                put("a11y_ready", if (alive) isReady() else false)
+                put("a11y_os_enabled", if (alive) true else (appContext?.let { osEnabled(it) } ?: false))
+                put("a11y_blocked", if (alive) false else (appContext?.let { isRestrictedBlocked(it) } ?: false))
                 put("adb_available", shellStatus.available)
                 put("adb_connected", shellStatus.connected)
                 put("adb_paired", shellStatus.paired)

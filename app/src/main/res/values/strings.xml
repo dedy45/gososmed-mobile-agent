@@ -69,6 +69,15 @@
     <string name="telemetry_temp_hot">Panas [WARN]</string>
     <string name="telemetry_temp_normal">Normal ✓</string>
     <string name="telemetry_temp_format">🌡️ Suhu HP     : %1$s°C (%2$s)</string>
+    <string name="telemetry_ram_format">🧠 RAM Agent   : %1$s\n📦 RAM Sistem  : %2$s</string>
+    <string name="telemetry_cpu_format">⚡ CPU &amp; Termal: %1$d Core • %2$s • %3$s</string>
+    <string name="telemetry_thermal_normal">Termal Normal</string>
+    <string name="telemetry_thermal_warm">Termal Hangat</string>
+    <string name="telemetry_thermal_hot">Termal Panas</string>
+    <string name="telemetry_thermal_throttling">Throttling</string>
+    <string name="telemetry_thermal_critical">Termal Kritis</string>
+    <string name="telemetry_power_active">Mode Aktif</string>
+    <string name="telemetry_power_idle">Mode Hemat</string>
     <string name="telemetry_network_waiting">Menunggu ping…</string>
     <string name="telemetry_network_format">📶 Jaringan    : %1$s\n⏱️ Latensi RTT : %2$s</string>
     <string name="server_overlay_info_format">Baterai: %1$d%% • Suhu: %2$s°C • Latensi: %3$s</string>

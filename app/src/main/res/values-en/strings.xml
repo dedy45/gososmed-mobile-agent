@@ -69,6 +69,15 @@
     <string name="telemetry_temp_hot">Hot [WARN]</string>
     <string name="telemetry_temp_normal">Normal ✓</string>
     <string name="telemetry_temp_format">🌡️ Device Temp : %1$s°C (%2$s)</string>
+    <string name="telemetry_ram_format">🧠 Agent RAM   : %1$s\n📦 System RAM  : %2$s</string>
+    <string name="telemetry_cpu_format">⚡ CPU &amp; Therm : %1$d Cores • %2$s • %3$s</string>
+    <string name="telemetry_thermal_normal">Thermal Normal</string>
+    <string name="telemetry_thermal_warm">Thermal Warm</string>
+    <string name="telemetry_thermal_hot">Thermal Hot</string>
+    <string name="telemetry_thermal_throttling">Throttling</string>
+    <string name="telemetry_thermal_critical">Thermal Critical</string>
+    <string name="telemetry_power_active">Active</string>
+    <string name="telemetry_power_idle">Idle</string>
     <string name="telemetry_network_waiting">Waiting for ping…</string>
     <string name="telemetry_network_format">📶 Network     : %1$s\n⏱️ RTT Latency : %2$s</string>
     <string name="server_overlay_info_format">Battery: %1$d%% • Temp: %2$s°C • Latency: %3$s</string>

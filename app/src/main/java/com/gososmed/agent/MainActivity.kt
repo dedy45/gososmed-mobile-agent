@@ -163,15 +163,13 @@ class MainActivity : AppCompatActivity() {
             com.gososmed.agent.capture.LocalWebServer.start(
                 port = com.gososmed.agent.capture.LocalWebServer.DEFAULT_PORT,
                 hostIp = localIp,
-                context = applicationContext
+                context = applicationContext,
+                source = com.gososmed.agent.capture.LocalWebServer.StartSource.MANUAL_SWITCH
             )
-            applyRemoteState(true)
+            syncRemoteControllerUi()
             toast("Remote Controller aktif (Port 8765)")
         } else {
-            suppressRemoteSwitchListener = true
-            switchRemoteController.isChecked = false
-            suppressRemoteSwitchListener = false
-            applyRemoteState(false)
+            syncRemoteControllerUi()
             toast("Izin tangkapan layar dibatalkan")
         }
     }
@@ -219,6 +217,12 @@ class MainActivity : AppCompatActivity() {
     }
     private val logListener: (AgentLog.Entry) -> Unit = { entry ->
         if (!isFinishing && !isDestroyed) runOnUiThread { appendLogEntry(entry) }
+    }
+    private val localServerUiListener: () -> Unit = {
+        if (!isFinishing && !isDestroyed) runOnUiThread { syncRemoteControllerUi() }
+    }
+    private val telemetryExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gososmed-ui-telemetry").apply { isDaemon = true }
     }
     @Volatile
     private var updateClientInitialized = false
@@ -1686,19 +1690,24 @@ class MainActivity : AppCompatActivity() {
     private val telemetryRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun refreshTelemetry() {
+        if (telemetryExecutor.isShutdown) return
         if (!telemetryRefreshInFlight.compareAndSet(false, true)) return
-        Thread {
-            try {
-                val snap = DeviceTelemetryHelper.getSnapshot(applicationContext)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        applyTelemetrySnapshot(snap)
+        try {
+            telemetryExecutor.execute {
+                try {
+                    val snap = DeviceTelemetryHelper.getSnapshot(applicationContext)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            applyTelemetrySnapshot(snap)
+                        }
                     }
+                } finally {
+                    telemetryRefreshInFlight.set(false)
                 }
-            } finally {
-                telemetryRefreshInFlight.set(false)
             }
-        }.start()
+        } catch (_: Throwable) {
+            telemetryRefreshInFlight.set(false)
+        }
     }
 
     private fun applyTelemetrySnapshot(snap: DeviceTelemetryHelper.TelemetrySnapshot) {
@@ -1719,21 +1728,33 @@ class MainActivity : AppCompatActivity() {
         tvTelemetryTemp.text = getString(R.string.telemetry_temp_format, tempStr, tempState)
         tvTelemetryTemp.setTextColor(tempColor)
 
-        // Memori RAM
-        val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-        if (am != null) {
-            val mi = android.app.ActivityManager.MemoryInfo()
-            am.getMemoryInfo(mi)
-            val totalGb = mi.totalMem.toDouble() / (1024 * 1024 * 1024)
-            val availGb = mi.availMem.toDouble() / (1024 * 1024 * 1024)
-            val usedGb = totalGb - availGb
-            val ramPct = ((usedGb / totalGb) * 100).toInt()
-            tvTelemetryRam.text = "🧠 Memori RAM  : %.1f GB / %.1f GB (%d%%)".format(Locale.US, usedGb, totalGb, ramPct)
-        }
+        // Memori RAM proses Agent vs RAM Sistem OS
+        val agentRamStr = DeviceTelemetryHelper.formatAgentRam(snap.agentPssKb, snap.agentJavaHeapMb)
+        val sysRamStr = DeviceTelemetryHelper.formatSystemRam(snap.systemRamUsedBytes, snap.systemRamTotalBytes)
+        tvTelemetryRam.text = getString(R.string.telemetry_ram_format, agentRamStr, sysRamStr)
 
-        // Beban CPU Cores
-        val cores = Runtime.getRuntime().availableProcessors()
-        tvTelemetryCpu.text = "⚡ Prosesor CPU: %d Cores aktif (Sehat ✓)".format(cores)
+        // CPU Cores, Status Termal OS, & Mode Lease Daya
+        val thermalLabelRes = when (snap.thermalLevel) {
+            DeviceTelemetryHelper.ThermalLevel.NORMAL -> R.string.telemetry_thermal_normal
+            DeviceTelemetryHelper.ThermalLevel.WARM -> R.string.telemetry_thermal_warm
+            DeviceTelemetryHelper.ThermalLevel.HOT -> R.string.telemetry_thermal_hot
+            DeviceTelemetryHelper.ThermalLevel.THROTTLING -> R.string.telemetry_thermal_throttling
+            DeviceTelemetryHelper.ThermalLevel.CRITICAL -> R.string.telemetry_thermal_critical
+        }
+        val powerLabelRes = if (snap.powerLeaseActive) R.string.telemetry_power_active else R.string.telemetry_power_idle
+        tvTelemetryCpu.text = getString(
+            R.string.telemetry_cpu_format,
+            snap.cpuCores,
+            getString(thermalLabelRes),
+            getString(powerLabelRes)
+        )
+        val cpuColor = when (snap.thermalLevel) {
+            DeviceTelemetryHelper.ThermalLevel.THROTTLING,
+            DeviceTelemetryHelper.ThermalLevel.CRITICAL -> ContextCompat.getColor(this, R.color.status_err)
+            DeviceTelemetryHelper.ThermalLevel.HOT -> ContextCompat.getColor(this, R.color.status_warn)
+            else -> ContextCompat.getColor(this, R.color.text_primary)
+        }
+        tvTelemetryCpu.setTextColor(cpuColor)
 
         // Jaringan & latensi
         val latencyStr = if (snap.pingLatencyMs >= 0) "${snap.pingLatencyMs}ms" else getString(R.string.telemetry_network_waiting)
@@ -1751,144 +1772,49 @@ class MainActivity : AppCompatActivity() {
      * Tidak menampilkan data sensitif; hanya status boolean + detail singkat.
      */
     private fun buildHealthReport(): HealthReport {
-        val items = mutableListOf<HealthItem>()
-
-        // 1. Accessibility service (Core)
         AgentAccessibilityService.reconcileFromSettings(this)
-        val a11yAlive = AgentAccessibilityService.isServiceAlive()
-        val a11yReady = AgentAccessibilityService.isReady()
-        val a11yEnabled = AgentAccessibilityService.isEnabled()
-        items += HealthItem(
-            name = "Aksesibilitas",
-            ok = a11yAlive && a11yReady,
-            detail = when {
-                !a11yAlive && !a11yEnabled -> "belum aktif"
-                !a11yAlive -> "layanan terhenti (OS restart)"
-                a11yReady -> "aktif & siap"
-                else -> "aktif, layar belum terbaca"
-            },
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 2. WebSocket ke backend (Core)
         val ws = AgentForegroundService.instance?.getWsClient()
-        val wsConnected = ws?.isConnected() == true
-        items += HealthItem(
-            name = "WebSocket Server",
-            ok = wsConnected,
-            detail = if (wsConnected) "tersambung" else "terputus",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 3. Izin overlay (Core - dibutuhkan untuk background launch)
-        val overlayOk = AgentOverlay.canDraw(this)
-        items += HealthItem(
-            name = "Izin Overlay",
-            ok = overlayOk,
-            detail = if (overlayOk) "diberikan" else "belum diberikan",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 4. Optimasi Baterai (Core - penting agar proses tidak dibunuh OS saat background)
         val pm = getSystemService(PowerManager::class.java)
-        val batteryFree = pm?.isIgnoringBatteryOptimizations(packageName) == true
-        items += HealthItem(
-            name = "Optimasi Baterai",
-            ok = batteryFree,
-            detail = if (batteryFree) "tanpa batasan ✓" else "dibatasi sistem",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 5. Izin Notifikasi (Core - Android 13+)
         val notifGranted = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        items += HealthItem(
-            name = "Izin Notifikasi",
-            ok = notifGranted,
-            detail = if (notifGranted) "diizinkan ✓" else "belum diizinkan",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 6. Anti-Deteksi (Core - Hiding developer options & accessibility untuk Jenius/Bank)
-        items += HealthItem(
-            name = "Anti-Deteksi",
-            ok = true,
-            detail = "aktif (Jenius/Bank dilindungi)",
-            isOptional = false,
-            category = HealthCategory.CORE
-        )
-
-        // 7. Phantom Process Guard (Core - Shizuku-Next anti-SIGKILL)
-        val phantomDisabled = com.gososmed.agent.privileged.PhantomProcessGuard.isMonitorDisabled()
-        items += HealthItem(
-            name = "Phantom Guard",
-            ok = phantomDisabled,
-            detail = if (phantomDisabled) "aktif (anti-kill)" else "standar",
-            isOptional = true,
-            category = HealthCategory.CORE
-        )
-
-        // 8. ADB Wireless (Core - otomasi lanjutan uid 2000, opsional)
         val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get().status()
         val isAdbTrulyConnected = shell.available && shell.connected && shell.uid >= 0
-        items += HealthItem(
-            name = "ADB Wireless",
-            ok = isAdbTrulyConnected,
-            detail = if (isAdbTrulyConnected) {
-                "aktif (uid ${shell.uid}, port ${if (shell.port > 0) shell.port else "lokal"})"
-            } else if (shell.paired) {
-                "terputus (Opsi Pengembang mati)"
-            } else {
-                "belum dipasangkan (opsional)"
-            },
-            isOptional = true,
-            category = HealthCategory.CORE
-        )
-
-        // 9. Keyboard Virtual (Core - Maestro-parity IME)
+        val phantomDisabled = if (isAdbTrulyConnected) {
+            com.gososmed.agent.privileged.PhantomProcessGuard.isMonitorDisabled()
+        } else {
+            false
+        }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
         val enabledImes = imm?.enabledInputMethodList ?: emptyList()
         val imeRegistered = enabledImes.any {
             it.id == com.gososmed.agent.input.GoSosmedInputMethodService.IME_ID ||
             it.packageName == packageName
         }
-        items += HealthItem(
-            name = "Keyboard Virtual",
-            ok = imeRegistered,
-            detail = if (imeRegistered) "aktif & terdaftar (Maestro-parity) ✓" else "belum diaktifkan (opsional)",
-            isOptional = true,
-            category = HealthCategory.CORE
-        )
-
-        // 10. Server Lokal (Remote Control - Berdiri Sendiri)
         val serverRunning = com.gososmed.agent.capture.LocalWebServer.isRunning
         val pin = com.gososmed.agent.capture.LocalWebServer.currentPin()
-        items += HealthItem(
-            name = "Server Lokal",
-            ok = serverRunning,
-            detail = if (serverRunning) "port 8765 aktif, PIN ${if (pin.isEmpty()) "nonaktif" else "aktif"}"
-            else "nonaktif (switch off)",
-            isOptional = true,
-            category = HealthCategory.REMOTE_CONTROL
+        val inputs = HealthReport.HealthInputs(
+            a11yAlive = AgentAccessibilityService.isServiceAlive(),
+            a11yReady = AgentAccessibilityService.isReady(),
+            a11yEnabled = AgentAccessibilityService.isEnabled(),
+            wsConnected = ws?.isConnected() == true,
+            overlayOk = AgentOverlay.canDraw(this),
+            batteryFree = pm?.isIgnoringBatteryOptimizations(packageName) == true,
+            notifGranted = notifGranted,
+            adbAvailable = shell.available,
+            adbConnected = shell.connected,
+            adbPaired = shell.paired,
+            adbUid = shell.uid,
+            adbPort = shell.port,
+            phantomDisabled = phantomDisabled,
+            imeRegistered = imeRegistered,
+            localServerRunning = serverRunning,
+            localServerPinActive = pin.isNotEmpty(),
+            localServerClients = com.gososmed.agent.capture.LocalWebServer.clientCount,
+            localServerTriggeredRemotely = com.gososmed.agent.capture.LocalWebServer.startSource == com.gososmed.agent.capture.LocalWebServer.StartSource.REMOTE_COMMAND,
+            captureAlive = com.gososmed.agent.capture.CaptureService.instance != null,
+            errorLines = AgentLog.recentErrors(limit = 8)
         )
-
-        // 11. Capture Layar (Remote Control - Berdiri Sendiri)
-        val captureAlive = com.gososmed.agent.capture.CaptureService.instance != null
-        items += HealthItem(
-            name = "Capture Layar",
-            ok = captureAlive,
-            detail = if (captureAlive) "streaming aktif" else "nonaktif (switch off)",
-            isOptional = true,
-            category = HealthCategory.REMOTE_CONTROL
-        )
-
-        val errLines = AgentLog.recentErrors(limit = 8)
-        return HealthReport(items, errLines)
+        return HealthReport.fromInputs(inputs)
     }
 
     private fun refreshHealthCheck(attemptReconnect: Boolean = true) {
@@ -2158,6 +2084,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyServerMode(enabled: Boolean) {
         prefs().edit().putBoolean("server_mode", enabled).putLong("server_mode_activated_at", if (enabled) System.currentTimeMillis() else 0L).apply()
+        AgentForegroundService.instance?.setServerModePinned(enabled)
         val lp = window.attributes
         if (enabled) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -2305,11 +2232,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupRemoteControllerSwitch() {
-        val initiallyActive = com.gososmed.agent.capture.CaptureService.instance != null
-        suppressRemoteSwitchListener = true
-        switchRemoteController.isChecked = initiallyActive
-        suppressRemoteSwitchListener = false
-        applyRemoteState(initiallyActive)
+        com.gososmed.agent.capture.LocalWebServer.addStateListener(localServerUiListener)
+        syncRemoteControllerUi()
 
         // ---- PIN protection toggle -------------------------------------
         switchRequirePin = findViewById(R.id.switchRequirePin)
@@ -2329,7 +2253,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 toast("PIN diaktifkan kembali")
             }
-            applyRemoteState(com.gososmed.agent.capture.CaptureService.instance != null)
+            syncRemoteControllerUi()
         }
 
         switchRemoteController.setOnCheckedChangeListener { _, isChecked ->
@@ -2355,9 +2279,9 @@ class MainActivity : AppCompatActivity() {
                     toast("MediaProjection tidak didukung di perangkat ini")
                 }
             } else {
-                applyRemoteState(false)
                 com.gososmed.agent.capture.CaptureService.stop(this)
                 com.gososmed.agent.capture.LocalWebServer.stop()
+                syncRemoteControllerUi()
                 toast(getString(R.string.remote_disabled_toast))
             }
         }
@@ -2390,7 +2314,21 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun applyRemoteState(active: Boolean) {
+    private fun syncRemoteControllerUi() {
+        if (!::switchRemoteController.isInitialized) return
+        val captureAlive = com.gososmed.agent.capture.CaptureService.instance != null
+        val serverAlive = com.gososmed.agent.capture.LocalWebServer.isRunning
+        val anyActive = captureAlive || serverAlive
+        if (switchRemoteController.isChecked != anyActive) {
+            suppressRemoteSwitchListener = true
+            switchRemoteController.isChecked = anyActive
+            suppressRemoteSwitchListener = false
+        }
+        applyRemoteState(captureAlive, serverAlive)
+    }
+
+    private fun applyRemoteState(captureAlive: Boolean, serverAlive: Boolean) {
+        val active = captureAlive || serverAlive
         val localIp = getLocalIpAddress()
         val port = com.gososmed.agent.capture.LocalWebServer.DEFAULT_PORT
         val httpsPort = port + 1
@@ -2400,7 +2338,14 @@ class MainActivity : AppCompatActivity() {
             val httpUrl = "http://$localIp:$port"
             val pin = com.gososmed.agent.capture.LocalWebServer.currentPin()
             val pinRequired = com.gososmed.agent.capture.LocalWebServer.isAuthEnabled
-            tvRemoteSubtitle.text = "Aktif • $localIp"
+            val modeLabel = when {
+                captureAlive && serverAlive -> "Aktif • $localIp"
+                captureAlive -> "Capture Aktif • $localIp"
+                com.gososmed.agent.capture.LocalWebServer.startSource == com.gososmed.agent.capture.LocalWebServer.StartSource.REMOTE_COMMAND ->
+                    "Server :$port aktif (dipicu remote, idle auto-stop 3 mnt)"
+                else -> "Server Lokal :$port aktif (JPEG fallback)"
+            }
+            tvRemoteSubtitle.text = modeLabel
             tvRemoteLocalUrl.text = buildString {
                 append(url).append(" (HTTPS, WebCodecs)")
                 append('\n').append(httpUrl).append(" (HTTP, fallback MSE)")
@@ -2411,7 +2356,8 @@ class MainActivity : AppCompatActivity() {
                     append("\n\n⚠️ Tanpa PIN — siapa pun di Wi-Fi ini bisa masuk.")
                 }
             }
-            tvRemoteClients.text = "Port $httpsPort / $port"
+            val clients = com.gososmed.agent.capture.LocalWebServer.clientCount
+            tvRemoteClients.text = "Port $httpsPort / $port • $clients klien"
         } else {
             val displayIp = if (localIp != "127.0.0.1") localIp else "Wi-Fi"
             val url = if (localIp != "127.0.0.1") {
@@ -2551,12 +2497,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Watchdog berkala untuk memastikan UI selalu menampilkan status nyata tanpa delay. */
+    /** Watchdog berkala untuk memastikan UI selalu menampilkan status nyata tanpa boros thread. */
     private val liveStatusTicker = object : Runnable {
         override fun run() {
             if (!isFinishing && !isDestroyed) {
                 refreshStatus()
-                window.decorView.postDelayed(this, 1500L)
+                window.decorView.postDelayed(this, 3000L)
             }
         }
     }
@@ -2565,11 +2511,10 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshStatus()
         refreshUpdateState()
-        // SECURITY: do not start the LAN server on resume. Only the Remote
-        // Controller switch may start it (see setupRemoteControllerSwitch).
-        applyRemoteState(com.gososmed.agent.capture.CaptureService.instance != null)
+        // SECURITY: do not start the LAN server on resume. Only sync UI to real state.
+        syncRemoteControllerUi()
         window.decorView.removeCallbacks(liveStatusTicker)
-        window.decorView.postDelayed(liveStatusTicker, 1500L)
+        window.decorView.postDelayed(liveStatusTicker, 3000L)
         // v0.7.1: izin overlay = pengecualian Background Activity Launch.
         // Tanpa ini agent tidak pernah bisa membuka app target dari server.
         maybeAskOverlay()
@@ -2631,6 +2576,8 @@ class MainActivity : AppCompatActivity() {
         logTv.removeCallbacks(null)
         AgentAccessibilityService.removeStateListener(a11yUiListener)
         AdbPairingController.removeStateListener(adbUiListener)
+        com.gososmed.agent.capture.LocalWebServer.removeStateListener(localServerUiListener)
+        telemetryExecutor.shutdownNow()
         if (AgentLog.listener === logListener) {
             AgentLog.listener = null
         }

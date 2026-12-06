@@ -3,6 +3,7 @@ package com.gososmed.agent.capture
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.gososmed.agent.AgentForegroundService
 import com.gososmed.agent.control.RemoteControlManager
 import java.io.BufferedReader
 import java.io.InputStream
@@ -13,6 +14,9 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -24,8 +28,11 @@ import kotlin.concurrent.thread
  *  - GET /ws: WebSocket endpoint for bidirectional 30-60 FPS live video streaming and real-time touch control.
  */
 object LocalWebServer {
+    enum class StartSource { NONE, MANUAL_SWITCH, REMOTE_COMMAND }
+
     private const val TAG = "LocalWebServer"
     const val DEFAULT_PORT = 8765
+    const val REMOTE_IDLE_TIMEOUT_MS = 180_000L
 
     /** Max simultaneous WebSocket viewers. Prevents CPU/buffer flooding. */
     private const val MAX_CLIENTS = 4
@@ -44,6 +51,12 @@ object LocalWebServer {
     private var serverSocket: ServerSocket? = null
     private var sslServerSocket: ServerSocket? = null
     @Volatile private var running = false
+    @Volatile var startSource: StartSource = StartSource.NONE
+        internal set
+    @Volatile private var lastActivityAtMs: Long = 0L
+    private val fallbackLock = Object()
+    private val stateListeners = CopyOnWriteArrayList<() -> Unit>()
+    @Volatile private var idleMonitor: ScheduledExecutorService? = null
     @Volatile private var clientExecutor: java.util.concurrent.ExecutorService? = null
     private val clientSockets = CopyOnWriteArrayList<WebSocketClient>()
     private var boundIp: String = "127.0.0.1"
@@ -234,16 +247,61 @@ object LocalWebServer {
         }
         broadcastBinary(payload, droppable = false)
     }
+    internal fun isSocketAlive(runningFlag: Boolean, socket: ServerSocket?): Boolean =
+        runningFlag && socket != null && socket.isBound && !socket.isClosed
+
+    internal fun shouldAutoStopForIdle(
+        source: StartSource,
+        captureAlive: Boolean,
+        activeClients: Int,
+        lastActivityMs: Long,
+        nowMs: Long,
+        idleTimeoutMs: Long = REMOTE_IDLE_TIMEOUT_MS
+    ): Boolean = source == StartSource.REMOTE_COMMAND &&
+        !captureAlive &&
+        activeClients <= 0 &&
+        (nowMs - lastActivityMs) >= idleTimeoutMs
+
     val isRunning: Boolean
-        get() = running && serverSocket?.isBound == true
+        get() = isSocketAlive(running, serverSocket)
 
     val hasClients: Boolean
         get() = running && clientSockets.isNotEmpty()
+
+    val clientCount: Int
+        get() = clientSockets.size
+
+    fun addStateListener(listener: () -> Unit) {
+        if (!stateListeners.contains(listener)) {
+            stateListeners.add(listener)
+        }
+    }
+
+    fun removeStateListener(listener: () -> Unit) {
+        stateListeners.remove(listener)
+    }
+
+    private fun notifyStateChanged() {
+        for (l in stateListeners) {
+            try { l.invoke() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun touchActivity() {
+        lastActivityAtMs = System.currentTimeMillis()
+    }
+
+    private fun notifyFallbackLoop() {
+        synchronized(fallbackLock) {
+            fallbackLock.notifyAll()
+        }
+    }
 
     fun getLocalUrl(): String = "http://$boundIp:$DEFAULT_PORT"
     fun getHttpsUrl(): String = "https://$boundIp:${DEFAULT_PORT + 1}"
 
     private fun dispatchClient(client: Socket, context: Context?) {
+        touchActivity()
         val pool = clientExecutor
         if (!running || pool == null || pool.isShutdown) {
             try { client.close() } catch (_: Exception) {}
@@ -257,13 +315,29 @@ object LocalWebServer {
         }
     }
 
-    fun start(port: Int = DEFAULT_PORT, hostIp: String = "127.0.0.1", context: Context? = null) {
-        if (running) return
+    fun start(
+        port: Int = DEFAULT_PORT,
+        hostIp: String = "127.0.0.1",
+        context: Context? = null,
+        source: StartSource = StartSource.MANUAL_SWITCH
+    ) {
+        if (running) {
+            touchActivity()
+            if (source == StartSource.MANUAL_SWITCH && startSource != StartSource.MANUAL_SWITCH) {
+                startSource = StartSource.MANUAL_SWITCH
+                idleMonitor?.shutdownNow()
+                idleMonitor = null
+            }
+            notifyStateChanged()
+            return
+        }
         boundIp = hostIp
+        startSource = source
+        lastActivityAtMs = System.currentTimeMillis()
         rotatePin()
         running = true
         clientExecutor?.shutdownNow()
-        clientExecutor = java.util.concurrent.Executors.newFixedThreadPool(CLIENT_POOL_SIZE)
+        clientExecutor = Executors.newFixedThreadPool(CLIENT_POOL_SIZE)
         thread(name = "goso-web-server", isDaemon = true) {
             try {
                 val ss = ServerSocket()
@@ -279,7 +353,8 @@ object LocalWebServer {
                 }
                 ss.bind(addr)
                 serverSocket = ss
-                Log.i(TAG, "LocalWebServer started on http://$hostIp:$port (${if (pinRequired) "PIN aktif" else "TANPA PIN"})")
+                notifyStateChanged()
+                Log.i(TAG, "LocalWebServer started on http://$hostIp:$port (source=$source, ${if (pinRequired) "PIN aktif" else "TANPA PIN"})")
                 while (running && !ss.isClosed) {
                     val client = ss.accept()
                     dispatchClient(client, context)
@@ -315,31 +390,67 @@ object LocalWebServer {
             }
         }
 
-        // Fallback live JPEG frame streaming when MediaProjection is standby or ungranted
+        // Event-driven fallback JPEG streamer: parks completely when 0 clients or CaptureService active.
         thread(name = "goso-jpeg-fallback", isDaemon = true) {
             while (running) {
-                if (clientSockets.isNotEmpty() && CaptureService.instance == null) {
-                    try {
-                        val svc = com.gososmed.agent.AgentAccessibilityService.instance
-                        if (svc != null && svc.isServiceReady()) {
-                            val res = svc.takeScreenshotRawBytes(scale = 0.5f, format = "jpeg", quality = 70, maxWidth = 720)
-                            if (res.bytes != null && res.bytes.isNotEmpty()) {
-                                val packet = ByteArray(1 + res.bytes.size)
-                                packet[0] = 1.toByte() // MSG_JPEG opcode
-                                System.arraycopy(res.bytes, 0, packet, 1, res.bytes.size)
-                                broadcastBinary(packet)
-                            }
+                if (clientSockets.isEmpty() || CaptureService.instance != null) {
+                    synchronized(fallbackLock) {
+                        while (running && (clientSockets.isEmpty() || CaptureService.instance != null)) {
+                            try { fallbackLock.wait() } catch (_: InterruptedException) { break }
                         }
-                    } catch (_: Exception) {}
-                    try { Thread.sleep(250) } catch (_: Exception) {}
-                } else {
-                    try { Thread.sleep(500) } catch (_: Exception) {}
+                    }
+                    continue
+                }
+                try {
+                    val svc = com.gososmed.agent.AgentAccessibilityService.instance
+                    if (svc != null && svc.isServiceReady()) {
+                        val res = svc.takeScreenshotRawBytes(scale = 0.5f, format = "jpeg", quality = 70, maxWidth = 720)
+                        if (res.bytes != null && res.bytes.isNotEmpty()) {
+                            val packet = ByteArray(1 + res.bytes.size)
+                            packet[0] = 1.toByte() // MSG_JPEG opcode
+                            System.arraycopy(res.bytes, 0, packet, 1, res.bytes.size)
+                            broadcastBinary(packet)
+                            AgentForegroundService.instance?.bumpPowerLease("local_web_fallback")
+                        }
+                    }
+                } catch (_: Exception) {}
+                synchronized(fallbackLock) {
+                    if (running && clientSockets.isNotEmpty() && CaptureService.instance == null) {
+                        try { fallbackLock.wait(500L) } catch (_: InterruptedException) {}
+                    }
                 }
             }
         }
+
+        if (source == StartSource.REMOTE_COMMAND) {
+            idleMonitor?.shutdownNow()
+            idleMonitor = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "goso-web-idle").apply { isDaemon = true }
+            }.also { exec ->
+                exec.scheduleWithFixedDelay({
+                    if (!running) return@scheduleWithFixedDelay
+                    if (shouldAutoStopForIdle(
+                            source = startSource,
+                            captureAlive = CaptureService.instance != null,
+                            activeClients = clientSockets.size,
+                            lastActivityMs = lastActivityAtMs,
+                            nowMs = System.currentTimeMillis()
+                        )
+                    ) {
+                        Log.i(TAG, "LocalWebServer idle auto-stop after remote start (0 clients)")
+                        stop()
+                    }
+                }, 30L, 30L, TimeUnit.SECONDS)
+            }
+        }
     }
+
     fun stop() {
         running = false
+        startSource = StartSource.NONE
+        idleMonitor?.shutdownNow()
+        idleMonitor = null
+        notifyFallbackLoop()
         try {
             serverSocket?.close()
         } catch (_: Exception) {}
@@ -357,6 +468,7 @@ object LocalWebServer {
         sessions.clear()
         pinAttempts.clear()
         CaptureService.instance?.updateWakeLock()
+        notifyStateChanged()
         Log.i(TAG, "LocalWebServer stopped")
     }
 
@@ -619,6 +731,10 @@ button:active{transform:translateY(1px)}
 
                 val wsClient = WebSocketClient(socket, output)
                 clientSockets.add(wsClient)
+                touchActivity()
+                notifyFallbackLoop()
+                notifyStateChanged()
+                AgentForegroundService.instance?.bumpPowerLease("local_web_ws_open")
                 CaptureService.instance?.updateWakeLock()
 
                 // Immediately send status info to client
@@ -1285,6 +1401,9 @@ button:active{transform:translateY(1px)}
         } finally {
             client.close()
             clientSockets.remove(client)
+            touchActivity()
+            notifyFallbackLoop()
+            notifyStateChanged()
             if (clientSockets.isEmpty()) {
                 CaptureService.instance?.setAudioEnabled(false)
             }

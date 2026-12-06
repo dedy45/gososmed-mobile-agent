@@ -24,6 +24,7 @@ class FrameFlow(
     private var framesSent: Long = 0L
     private var framesAcked: Long = 0L
     private var framesDropped: Long = 0L
+    private var consecutiveAckTimeouts: Int = 0
 
     data class Stats(
         val framesMetaSent: Long,
@@ -55,7 +56,8 @@ class FrameFlow(
         val currentId = inFlightId ?: return true
         val elapsed = nowMs - inFlightSentAtMs
         if (elapsed >= ackTimeoutMs) {
-            // ACK timed out -> unblock next frame
+            // ACK timed out -> count unacked window and unblock next frame
+            consecutiveAckTimeouts++
             inFlightId = null
             inFlightSeq = null
             inFlightSentAtMs = 0L
@@ -87,6 +89,7 @@ class FrameFlow(
             inFlightSeq = null
             inFlightSentAtMs = 0L
             framesAcked++
+            consecutiveAckTimeouts = 0
             true
         } else {
             false
@@ -96,6 +99,8 @@ class FrameFlow(
     fun onFrameDropped() = synchronized(lock) {
         framesDropped++
     }
+
+    fun consecutiveAckTimeouts(): Int = synchronized(lock) { consecutiveAckTimeouts }
 
     fun stats(): Stats = synchronized(lock) {
         Stats(
@@ -116,5 +121,6 @@ class FrameFlow(
         framesSent = 0L
         framesAcked = 0L
         framesDropped = 0L
+        consecutiveAckTimeouts = 0
     }
 }

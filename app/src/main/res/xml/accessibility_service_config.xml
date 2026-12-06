@@ -11,9 +11,9 @@
     - typeWindowContentChanged : isi layar berubah (dasar dump/tap)
     - typeWindowsChanged       : daftar window berubah (dialog sistem)
 
-  notificationTimeout dikembalikan ke 100 ms (dari 50 ms): mempercepat callback
-  dua kali lipat tidak menambah akurasi, karena handler sendiri sudah membatasi
-  pemindaian dialog pairing ke 250 ms sekali.
+  notificationTimeout dinaikkan ke 300 ms: mengurangi spam event UI 3x saat
+  video playback (TikTok/IG/YouTube) dan tetap sejalan dengan debounce
+  pemindaian dialog pairing 250 ms.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged|typeNotificationStateChanged"
@@ -22,7 +22,7 @@
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:canTakeScreenshot="true"
-    android:notificationTimeout="100"
+    android:notificationTimeout="300"
     android:settingsActivity="com.gososmed.agent.MainActivity"
     android:summary="@string/accessibility_service_summary"
     android:description="@string/accessibility_service_description" />

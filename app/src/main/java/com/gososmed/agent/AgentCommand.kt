@@ -1281,7 +1281,8 @@ object AgentCommand {
                 com.gososmed.agent.capture.LocalWebServer.start(
                     port = com.gososmed.agent.capture.LocalWebServer.DEFAULT_PORT,
                     hostIp = detectedIp,
-                    context = ctx
+                    context = ctx,
+                    source = com.gososmed.agent.capture.LocalWebServer.StartSource.REMOTE_COMMAND
                 )
                 resp.put("ok", true).put("result", JSONObject().put("url", com.gososmed.agent.capture.LocalWebServer.getLocalUrl()))
             }
