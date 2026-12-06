@@ -11,9 +11,11 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
-## [1.2.23-dev.1] - 2026-12-06 (DEV)
+## [1.2.23-dev.2] - 2026-12-06 (DEV)
 
-- Prerelease dev (`1.2.23-dev.1`, `versionCode = 64`) di atas rilis stabil `v1.2.22`.
+- Prerelease dev (`1.2.23-dev.2`, `versionCode = 65`) di atas rilis stabil `v1.2.22`.
+- **Perbaikan `lintVitalRelease` (`DisplayPower.java`)**:
+  - Menambahkan `@android.annotation.SuppressLint("BlockedPrivateApi")` pada `DisplayPower.tryDisplayControlFromServicesJar()` (hanya dieksekusi di `app_process` UID 2000 dari `assets/display_power.jar`, tidak di proses aplikasi) sehingga `gradle lintVitalRelease assembleRelease` lulus penuh di CI maupun lokal.
 - **Zero-Hardcode Domain & Paket TWA (`app/build.gradle.kts`, `AndroidManifest.xml`, `PairingLinkParser.kt`, `MainActivity.kt`, `network_security_config.xml`, `DebugFrameEncoderTest.kt`)**:
   - Memusatkan seluruh endpoint & host (`GOSOSMED_BASE_DOMAIN`, `GOSOSMED_PROD_WS_URL`, `GOSOSMED_DEV_WS_URL`, `GOSOSMED_PROD_DASHBOARD_URL`, `GOSOSMED_DEV_DASHBOARD_URL`, `GOSOSMED_PROD_PAIR_HOST`, `GOSOSMED_DEV_PAIR_HOST`, `GOSOSMED_PROD_TWA_PACKAGE`, `GOSOSMED_DEV_TWA_PACKAGE`) di `app/build.gradle.kts` via properti Gradle/env var dan `manifestPlaceholders`, menghapus seluruh literal domain di Kotlin/Manifest dan blok redundan di `network_security_config.xml`.
   - Mengisolasi `java.io.tmpdir` di `DebugFrameEncoderTest.testZeroDiskWritesDuringEncodeAndQueue` agar deterministik saat proses paralel mengakses `%TEMP%`.

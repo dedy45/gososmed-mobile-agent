@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 64 = 1.2.23-dev.1 (DEV) — Next development cycle above stable v1.2.22.
-        versionCode = 64
-        versionName = "1.2.23-dev.1"
+        // versionCode 65 = 1.2.23-dev.2 (DEV) — Fix lintVitalRelease BlockedPrivateApi on DisplayPower.java.
+        versionCode = 65
+        versionName = "1.2.23-dev.2"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.

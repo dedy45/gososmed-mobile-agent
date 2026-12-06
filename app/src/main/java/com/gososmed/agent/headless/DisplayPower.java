@@ -143,6 +143,8 @@ public class DisplayPower {
         return null;
     }
 
+    // Executed solely under app_process (UID 2000 shell) from assets/display_power.jar, never inside the app process.
+    @android.annotation.SuppressLint("BlockedPrivateApi")
     private static Object tryDisplayControlFromServicesJar() {
         try {
             Class<?> cf = Class.forName("com.android.internal.os.ClassLoaderFactory");
