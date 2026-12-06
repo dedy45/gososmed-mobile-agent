@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 65 = 1.2.23-dev.2 (DEV) — Fix lintVitalRelease BlockedPrivateApi on DisplayPower.java.
-        versionCode = 65
-        versionName = "1.2.23-dev.2"
+        // versionCode 66 = 1.2.23-dev.3 (DEV) — Eliminate BouncyCastle dynamic version ranges & Maven Central 429 in CI.
+        versionCode = 66
+        versionName = "1.2.23-dev.3"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.
@@ -173,7 +173,17 @@ dependencies {
     // untuk menembus API tersembunyi Android — trik rapuh yang bisa patah di
     // Android berikutnya. Versi 1.81 DISAMAKAN dengan bcprov yang dibawa
     // libadb supaya tidak ada dua versi BouncyCastle di satu classpath.
-    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
+    // Kunci eksak bcprov/bcutil/bcpkix 1.81 dengan exclude rentang dinamis [1.81,1.82)
+    // di POM BouncyCastle agar Gradle tidak melakukan HEAD maven-metadata.xml di CI
+    // yang memicu HTTP 429 Too Many Requests pada runner GitHub Actions.
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
+    implementation("org.bouncycastle:bcutil-jdk15to18:1.81") {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    }
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81") {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+        exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
+    }
     //
     // P1-1 (Plan 07): unit test JVM pertama (HierarchySerializer/AgentCommand
     // jalur service-null) — dijalankan CI step testDebugUnitTest.
