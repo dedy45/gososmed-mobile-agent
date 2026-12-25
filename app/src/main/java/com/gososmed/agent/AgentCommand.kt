@@ -295,6 +295,20 @@ object AgentCommand {
         put("erased_count", if (ok) characters else 0)
     }
 
+    internal fun buildScreenshotResponse(id: Long, format: String, b64: String?, err: String?): JSONObject {
+        val resp = JSONObject().put("id", id)
+        if (b64 != null) {
+            val fmt = if (format.equals("jpeg", true) || format.equals("jpg", true)) "jpeg" else "png"
+            resp.put("ok", true).put("result", JSONObject().apply {
+                put("format", "$fmt.base64")
+                put("data", b64)
+            })
+        } else {
+            resp.put("ok", false).put("error", "screenshot: $err")
+        }
+        return resp
+    }
+
     /** Executes one command request and returns the response JSONObject. */
     fun execute(req: JSONObject): JSONObject {
         // Protocol V2 routing
@@ -343,6 +357,22 @@ object AgentCommand {
         val svc = AgentAccessibilityService.instance
 
         if (svc == null) {
+            if (cmd == CMD_SCREENSHOT && PrivilegedShellHolder.get().status().available) {
+                val t0 = System.currentTimeMillis()
+                val scale = req.optDouble("scale", 1.0).toFloat()
+                val format = req.optString("format", "png")
+                val quality = req.optInt("quality", 85)
+                val (b64, err) = AgentAccessibilityService.takeScreenshotBase64ViaShell(scale, format, quality)
+                val shellResp = buildScreenshotResponse(id, format, b64, err)
+                val ms = System.currentTimeMillis() - t0
+                AgentLog.add(
+                    cmd,
+                    shellResp.optBoolean("ok", false),
+                    ms,
+                    if (b64 != null) "shell screencap fallback" else "screenshot: $err"
+                )
+                return shellResp
+            }
             // v0.9.11 — READINESS GATE: diagnostik terstruktur, bukan pesan
             // generik. Server (dan dasbor) bisa membedakan tiga keadaan:
             //  1. OS reports enabled tapi proses service mati → user harus
@@ -1731,15 +1761,10 @@ object AgentCommand {
                     val format = req.optString("format", "png")
                     val quality = req.optInt("quality", 85)
                     val (b64, err) = svc.takeScreenshotBase64(scale, format, quality)
-                    if (b64 != null) {
-                        val fmt = if (format.equals("jpeg", true) || format.equals("jpg", true)) "jpeg" else "png"
-                        resp.put("ok", true).put("result", JSONObject().apply {
-                            put("format", "$fmt.base64")
-                            put("data", b64)
-                        })
-                    } else {
-                        resp.put("ok", false).put("error", "screenshot: $err")
-                    }
+                    val built = buildScreenshotResponse(resp.optLong("id", -1L), format, b64, err)
+                    resp.put("ok", built.optBoolean("ok", false))
+                    if (built.has("result")) resp.put("result", built.get("result"))
+                    if (built.has("error")) resp.put("error", built.get("error"))
                 } catch (e: Exception) {
                     resp.put("ok", false).put("error", "screenshot: ${e.message}")
                 }

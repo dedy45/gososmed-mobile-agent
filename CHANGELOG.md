@@ -11,6 +11,17 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.24-dev.6] - 2026-12-26 (DEV)
+
+Prerelease dev (`versionCode = 75`, `versionName = "1.2.24-dev.6"`) untuk memperbaiki bug fallback screenshot tanpa Aksesibilitas yang ditemukan langsung di tab `Log` CloudPhone `V08` (Android 16).
+
+### Perubahan Utama
+- **Fallback `CMD_SCREENSHOT` via `screencap` saat A11y nonaktif (`AgentCommand.kt`, `AgentAccessibilityService.kt`):** Saat `AgentAccessibilityService.instance == null` namun `PrivilegedShellHolder` aktif (`ADB uid 2000`), `CMD_SCREENSHOT` sebelumnya langsung ditolak `a11y_disabled` dalam `0ms` sebelum menyentuh fallback `screencap -p | base64`. Helper `captureScreenBitmapViaShell()`, `encodeBitmapToRawScreenshot()`, `takeScreenshotRawBytesViaShell()`, `takeScreenshotBase64ViaShell()`, dan `AgentCommand.buildScreenshotResponse()` diekstrak agar jalur A11y dan jalur shell memakai satu logika kompresi dan respons.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test & Lint Rilis:** `gradle testDebugUnitTest lintVitalRelease --no-daemon --console=plain` lulus (`SUITES=48 TESTS=367 FAILURES=0 ERRORS=0 SKIPPED=0`, `0` error `lintVitalRelease`), termasuk tes regresi `screenshot falls back to shell screencap instead of returning a11y_disabled when ADB is available` di `ContractStabilizationTest.kt` (gagal sebelum perbaikan, lulus sesudah perbaikan).
+- **Menunggu verifikasi live:** Pemasangan APK bertanda tangan `v1.2.24-dev.6` pada CloudPhone `V08` (Android 16) dan HP fisik `2c76b8a3`.
+
 ## [1.2.24-dev.5] - 2026-12-26 (DEV)
 
 Prerelease dev (`versionCode = 74`, `versionName = "1.2.24-dev.5"`) yang menuntaskan ellipsis pada header dan navigasi bawah di layar sempit `320dp` (`720×1280 @ 360dpi`).

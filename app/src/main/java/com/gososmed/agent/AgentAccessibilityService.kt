@@ -617,6 +617,116 @@ class AgentAccessibilityService : AccessibilityService() {
             val svc = instance ?: return null
             return block(svc)
         }
+
+        internal fun captureScreenBitmapViaShell(mutable: Boolean): Pair<Bitmap?, String?> {
+            val shell = PrivilegedShellHolder.get()
+            if (!shell.status().available) return null to "shell_unavailable"
+            val res = shell.exec(
+                ScreenshotCapturePolicy.SCREENCAP_COMMAND,
+                ScreenshotCapturePolicy.SCREENCAP_TIMEOUT_MS
+            )
+            if (!res.ok || res.failure != null) {
+                val detail = com.gososmed.agent.privileged.PrivilegedShell.formatFailureReason(res)
+                    ?: "screencap_failed"
+                return null to "screencap fallback failed: $detail"
+            }
+            val pngBytes = ScreenshotCapturePolicy.decodeScreencapBase64(res.stdout)
+                ?: return null to "screencap fallback returned invalid PNG payload"
+            val decoded = android.graphics.BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
+                ?: return null to "screencap fallback failed to decode PNG"
+            if (!mutable || decoded.isMutable) return decoded to null
+            return try {
+                val copy = decoded.copy(Bitmap.Config.ARGB_8888, true)
+                if (copy != null) copy to null else null to "screencap fallback copy failed"
+            } finally {
+                decoded.recycle()
+            }
+        }
+
+        private fun encodeBitmapToRawScreenshot(
+            captured: Bitmap,
+            scale: Float,
+            format: String,
+            quality: Int,
+            maxWidth: Int
+        ): RawScreenshotResult {
+            var soft = captured
+            try {
+                val sourceWidth = soft.width
+                val sourceHeight = soft.height
+
+                val effectiveScale = when {
+                    scale < 1.0f -> scale.coerceIn(0.1f, 1.0f)
+                    maxWidth in 120..1920 && sourceWidth > maxWidth -> (maxWidth.toFloat() / sourceWidth.toFloat()).coerceIn(0.1f, 1.0f)
+                    else -> 1.0f
+                }
+
+                if (effectiveScale < 1.0f) {
+                    val targetW = (sourceWidth * effectiveScale).toInt().coerceAtLeast(1)
+                    val targetH = (sourceHeight * effectiveScale).toInt().coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
+                    if (scaled != soft) {
+                        soft.recycle()
+                        soft = scaled
+                    }
+                }
+
+                val finalWidth = soft.width
+                val finalHeight = soft.height
+                val out = ByteArrayOutputStream()
+                val fmt = if (format.equals("png", ignoreCase = true)) {
+                    soft.compress(Bitmap.CompressFormat.PNG, 90, out)
+                } else {
+                    soft.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
+                }
+                if (!fmt) {
+                    val err = "compress failed (format=$format, quality=$quality)"
+                    Log.e(TAG, "takeScreenshotRawBytes failed: $err")
+                    return RawScreenshotResult(null, 0, 0, err, sourceWidth, sourceHeight, effectiveScale)
+                }
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) {
+                    val err = "compressed image bytes are empty"
+                    Log.e(TAG, "takeScreenshotRawBytes failed: $err")
+                    return RawScreenshotResult(null, 0, 0, err, sourceWidth, sourceHeight, effectiveScale)
+                }
+                Log.d(TAG, "takeScreenshotRawBytes success: ${bytes.size} bytes (${finalWidth}x${finalHeight}, src=${sourceWidth}x${sourceHeight}, s=$effectiveScale)")
+                return RawScreenshotResult(bytes, finalWidth, finalHeight, null, sourceWidth, sourceHeight, effectiveScale)
+            } finally {
+                if (!soft.isRecycled) {
+                    soft.recycle()
+                }
+            }
+        }
+
+        fun takeScreenshotRawBytesViaShell(
+            scale: Float = 1f,
+            format: String = "jpeg",
+            quality: Int = 75,
+            maxWidth: Int = 480
+        ): RawScreenshotResult {
+            if (format.equals("webp", ignoreCase = true)) {
+                return RawScreenshotResult(null, 0, 0, "unsupported_image_format: format 'webp' is obsolete and forbidden. Use 'jpeg'.")
+            }
+            val (captured, err) = captureScreenBitmapViaShell(mutable = false)
+            if (captured == null) {
+                return RawScreenshotResult(null, 0, 0, err ?: "screencap fallback failed")
+            }
+            return encodeBitmapToRawScreenshot(captured, scale, format, quality, maxWidth)
+        }
+
+        fun takeScreenshotBase64ViaShell(
+            scale: Float = 1f,
+            format: String = "png",
+            quality: Int = 85,
+            maxWidth: Int = 0
+        ): Pair<String?, String?> {
+            val res = takeScreenshotRawBytesViaShell(scale = scale, format = format, quality = quality, maxWidth = maxWidth)
+            if (res.bytes == null) {
+                return null to (res.error ?: "screencap fallback failed")
+            }
+            return Base64.encodeToString(res.bytes, Base64.NO_WRAP) to null
+        }
     }
 
     /** Transport yang dipakai pada launch terakhir (v0.8.0, dipertahankan
@@ -1002,31 +1112,6 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun captureScreenBitmapViaShell(mutable: Boolean): Pair<Bitmap?, String?> {
-        val shell = PrivilegedShellHolder.get()
-        if (!shell.status().available) return null to "shell_unavailable"
-        val res = shell.exec(
-            ScreenshotCapturePolicy.SCREENCAP_COMMAND,
-            ScreenshotCapturePolicy.SCREENCAP_TIMEOUT_MS
-        )
-        if (!res.ok || res.failure != null) {
-            val detail = com.gososmed.agent.privileged.PrivilegedShell.formatFailureReason(res)
-                ?: "screencap_failed"
-            return null to "screencap fallback failed: $detail"
-        }
-        val pngBytes = ScreenshotCapturePolicy.decodeScreencapBase64(res.stdout)
-            ?: return null to "screencap fallback returned invalid PNG payload"
-        val decoded = android.graphics.BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
-            ?: return null to "screencap fallback failed to decode PNG"
-        if (!mutable || decoded.isMutable) return decoded to null
-        return try {
-            val copy = decoded.copy(Bitmap.Config.ARGB_8888, true)
-            if (copy != null) copy to null else null to "screencap fallback copy failed"
-        } finally {
-            decoded.recycle()
-        }
-    }
-
     private fun captureScreenBitmapViaA11y(mutable: Boolean): Triple<Bitmap?, String?, Int?> {
         if (Build.VERSION.SDK_INT < 30) {
             val err = "takeScreenshot requires API 30+ (device API ${Build.VERSION.SDK_INT})"
@@ -1195,53 +1280,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val err = captureErr ?: "screenshot failed"
             return RawScreenshotResult(null, 0, 0, err)
         }
-        var soft = captured
-        try {
-            val sourceWidth = soft.width
-            val sourceHeight = soft.height
-
-            val effectiveScale = when {
-                scale < 1.0f -> scale.coerceIn(0.1f, 1.0f)
-                maxWidth in 120..1920 && sourceWidth > maxWidth -> (maxWidth.toFloat() / sourceWidth.toFloat()).coerceIn(0.1f, 1.0f)
-                else -> 1.0f
-            }
-
-            if (effectiveScale < 1.0f) {
-                val targetW = (sourceWidth * effectiveScale).toInt().coerceAtLeast(1)
-                val targetH = (sourceHeight * effectiveScale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
-                if (scaled != soft) {
-                    soft.recycle()
-                    soft = scaled
-                }
-            }
-
-            val finalWidth = soft.width
-            val finalHeight = soft.height
-            val out = ByteArrayOutputStream()
-            val fmt = if (format.equals("png", ignoreCase = true)) {
-                soft.compress(Bitmap.CompressFormat.PNG, 90, out)
-            } else {
-                soft.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
-            }
-            if (!fmt) {
-                val err = "compress failed (format=$format, quality=$quality)"
-                Log.e(TAG, "takeScreenshotRawBytes failed: $err")
-                return RawScreenshotResult(null, 0, 0, err, sourceWidth, sourceHeight, effectiveScale)
-            }
-            val bytes = out.toByteArray()
-            if (bytes.isEmpty()) {
-                val err = "compressed image bytes are empty"
-                Log.e(TAG, "takeScreenshotRawBytes failed: $err")
-                return RawScreenshotResult(null, 0, 0, err, sourceWidth, sourceHeight, effectiveScale)
-            }
-            Log.d(TAG, "takeScreenshotRawBytes success: ${bytes.size} bytes (${finalWidth}x${finalHeight}, src=${sourceWidth}x${sourceHeight}, s=$effectiveScale)")
-            return RawScreenshotResult(bytes, finalWidth, finalHeight, null, sourceWidth, sourceHeight, effectiveScale)
-        } finally {
-            if (!soft.isRecycled) {
-                soft.recycle()
-            }
-        }
+        return encodeBitmapToRawScreenshot(captured, scale, format, quality, maxWidth)
     }
 
     /**

@@ -551,4 +551,33 @@ class ContractStabilizationTest {
         assertEquals(1, entries.size)
         assertTrue("expected v2:cancelAction in log, got ${entries.first().text}", entries.first().text.contains("v2:cancelAction"))
     }
+
+    @Test
+    fun `screenshot falls back to shell screencap instead of returning a11y_disabled when ADB is available`() {
+        val prevShell = PrivilegedShellHolder.get()
+        try {
+            val calls = mutableListOf<String>()
+            PrivilegedShellHolder.install(object : PrivilegedShell {
+                override fun status() = ShellStatus(available = true, paired = true, connected = true, uid = 2000, error = "", port = 5555)
+                override fun exec(command: String, timeoutMs: Long): ShellResult {
+                    calls.add(command)
+                    return ShellResult(ok = true, exitCode = 0, stdout = "not-a-valid-png", stderr = "")
+                }
+            })
+
+            val withShell = AgentCommand.execute(JSONObject("""{"id":42,"cmd":"screenshot","format":"jpeg","scale":0.5,"quality":60}"""))
+            assertEquals(listOf(ScreenshotCapturePolicy.SCREENCAP_COMMAND), calls)
+            assertFalse(withShell.optBoolean("ok", true))
+            val err = withShell.optString("error", "")
+            assertTrue("expected screencap fallback path, got: $withShell", err.contains("screencap fallback"))
+            assertFalse("must not fail early with a11y_disabled when ADB is active: $withShell", withShell.optString("reason", "").contains("a11y_disabled"))
+
+            PrivilegedShellHolder.reset()
+            val withoutShell = AgentCommand.execute(JSONObject("""{"id":43,"cmd":"screenshot"}"""))
+            assertFalse(withoutShell.optBoolean("ok", true))
+            assertTrue(withoutShell.optString("reason", "").contains("a11y_disabled"))
+        } finally {
+            PrivilegedShellHolder.install(prevShell)
+        }
+    }
 }
