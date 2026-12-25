@@ -11,6 +11,20 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.24-dev.3] - 2026-12-25 (DEV)
+
+Prerelease dev (`versionCode = 72`, `versionName = "1.2.24-dev.3"`) berisi perbaikan temuan uji nyata pada Xiaomi Redmi `2312DRA50G` (HyperOS `OS2.0.205.0.VNRIDXM`, Android 15 API 35).
+
+### Perubahan Utama
+- **Label dialog 4 sinyal (`HidingUiController.kt`):** Memendekkan teks checkbox agar tidak terpotong di bagian bawah dialog dan tidak mematahkan kata `development_settings_enabled` pada layar `1220x2712 @ 3.0x`.
+- **Diagnostik `ADB Wireless` jujur (`HealthReport.kt`, `MainActivity.kt`):** Menambahkan `devOptionsEnabled` agar status terputus tidak lagi selalu menulis `(Opsi Pengembang mati)` ketika `DEVELOPMENT_SETTINGS_ENABLED=1`, serta memperbarui teks belum dipasangkan menjadi `(wajib otonom)`.
+- **Ukuran layar fisik pada kartu perangkat (`MainActivity.kt`):** `renderDeviceInfo()` memakai `PhysicalDisplayMetrics.getRealSize(this)` agar menampilkan `1220×2712`, bukan `1220×2466` dari `resources.displayMetrics`.
+- **Pesan `WRITE_SECURE_SETTINGS` (`DynamicHidingManager.kt`):** Menambahkan petunjuk mematikan/menyalakan ulang Debugging USB dan restart HP bila setelan keamanan baru diaktifkan (teramati pada HyperOS `OS2.0`).
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test, Build, & Lint:** `gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain` lulus (`SUITES=48 TESTS=366 FAILURES=0 ERRORS=0 SKIPPED=0`, `0` error `lintVitalRelease`).
+- Menunggu hasil pengujian ulang pada HP fisik `2c76b8a3` setelah rilis dev bertanda tangan `v1.2.24-dev.3` terpasang.
+
 ## [1.2.24-dev.2] - 2026-12-25 (DEV)
 
 Prerelease dev (`versionCode = 71`, `versionName = "1.2.24-dev.2"`) di atas `1.2.24-dev.1`.

@@ -1117,10 +1117,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderDeviceInfo() {
         val dm = resources.displayMetrics
+        val (physW, physH) = PhysicalDisplayMetrics.getRealSize(this)
         deviceInfoTv.text = buildString {
             append("Model: ${Build.MANUFACTURER} ${Build.MODEL}".trim())
             append("\nAndroid: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            append("\nLayar: ${dm.widthPixels}×${dm.heightPixels} @ ${dm.density}x")
+            append("\nLayar: ${physW}×${physH} @ ${dm.density}x")
             append("\nID: $deviceId")
         }
     }
@@ -1978,7 +1979,8 @@ class MainActivity : AppCompatActivity() {
             localServerClients = com.gososmed.agent.capture.LocalWebServer.clientCount,
             localServerTriggeredRemotely = com.gososmed.agent.capture.LocalWebServer.startSource == com.gososmed.agent.capture.LocalWebServer.StartSource.REMOTE_COMMAND,
             captureAlive = com.gososmed.agent.capture.CaptureService.instance != null,
-            errorLines = AgentLog.recentErrors(limit = 8)
+            errorLines = AgentLog.recentErrors(limit = 8),
+            devOptionsEnabled = DeveloperOptionsGuide.isDeveloperOptionsEnabled(this)
         )
         return HealthReport.fromInputs(inputs)
     }

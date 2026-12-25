@@ -195,10 +195,10 @@ object HidingUiController {
             Signal.ACCESSIBILITY,
         )
         val labels = arrayOf(
-            "Opsi Pengembang (development_settings_enabled)",
-            "USB Debugging (adb_enabled)",
-            "Wireless Debugging (berisiko memutus sesi ADB)",
-            "Aksesibilitas (dijeda sementara, pulih otomatis via ADB watcher)",
+            "Opsi Pengembang",
+            "USB Debugging",
+            "Wireless Debugging (bisa putus ADB)",
+            "Aksesibilitas (jeda, pulih via ADB)",
         )
         val cfg = manager.getConfig()
         val current = cfg.rules[entry.packageName].orEmpty()

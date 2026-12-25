@@ -138,7 +138,7 @@ class DynamicHidingManager(
         logWarn("Anti-Deteksi: gagal menulis $keyId ($reason)")
         if (isWriteSecureSettingsDenied(res)) {
             writeDeniedCooldownUntilMs = clockMs() + WRITE_DENIED_COOLDOWN_MS
-            lastHidingError = "Izin WRITE_SECURE_SETTINGS ditolak sistem. Aktifkan setelan keamanan USB debugging di Opsi Pengembang jika tersedia di perangkat Anda, lalu coba lagi."
+            lastHidingError = "Izin WRITE_SECURE_SETTINGS ditolak sistem. Aktifkan setelan keamanan USB debugging di Opsi Pengembang jika tersedia (atau matikan/nyalakan Debugging USB dan restart HP bila baru diaktifkan), lalu coba lagi."
         } else {
             lastHidingError = "Gagal menulis $keyId ($reason)"
         }

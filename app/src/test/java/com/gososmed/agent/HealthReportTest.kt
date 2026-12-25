@@ -158,4 +158,39 @@ class HealthReportTest {
         assertTrue(serverItem.ok)
         assertTrue(serverItem.detail.contains("dipicu remote"))
     }
+
+    @Test
+    fun `ADB Wireless detail reflects real developer options state instead of hardcoded off message`() {
+        val baseInputs = HealthReport.HealthInputs(
+            a11yAlive = true,
+            a11yReady = true,
+            a11yEnabled = true,
+            wsConnected = true,
+            overlayOk = true,
+            batteryFree = true,
+            notifGranted = true,
+            adbAvailable = false,
+            adbConnected = false,
+            adbPaired = true,
+            adbUid = -1,
+            adbPort = -1,
+            phantomDisabled = false,
+            imeRegistered = false,
+            localServerRunning = false,
+            localServerPinActive = false,
+            localServerClients = 0,
+            localServerTriggeredRemotely = false,
+            captureAlive = false,
+            errorLines = emptyList(),
+            devOptionsEnabled = true
+        )
+        val devOn = HealthReport.fromInputs(baseInputs).items.first { it.name == "ADB Wireless" }
+        assertEquals("terputus (cek Debug nirkabel)", devOn.detail)
+
+        val devOff = HealthReport.fromInputs(baseInputs.copy(devOptionsEnabled = false)).items.first { it.name == "ADB Wireless" }
+        assertEquals("terputus (Opsi Pengembang mati)", devOff.detail)
+
+        val unpaired = HealthReport.fromInputs(baseInputs.copy(adbPaired = false)).items.first { it.name == "ADB Wireless" }
+        assertEquals("belum dipasangkan (wajib otonom)", unpaired.detail)
+    }
 }

@@ -115,7 +115,8 @@ data class HealthReport(
         val localServerClients: Int,
         val localServerTriggeredRemotely: Boolean,
         val captureAlive: Boolean,
-        val errorLines: List<String>
+        val errorLines: List<String>,
+        val devOptionsEnabled: Boolean? = null
     )
 
     companion object {
@@ -189,8 +190,9 @@ data class HealthReport(
                     ok = isAdbTrulyConnected,
                     detail = when {
                         isAdbTrulyConnected -> "aktif (uid ${inputs.adbUid}, port ${if (inputs.adbPort > 0) inputs.adbPort else "lokal"})"
-                        inputs.adbPaired -> "terputus (Opsi Pengembang mati)"
-                        else -> "belum dipasangkan (opsional)"
+                        inputs.devOptionsEnabled == false -> "terputus (Opsi Pengembang mati)"
+                        inputs.adbPaired -> "terputus (cek Debug nirkabel)"
+                        else -> "belum dipasangkan (wajib otonom)"
                     },
                     isOptional = true,
                     category = HealthCategory.CORE
