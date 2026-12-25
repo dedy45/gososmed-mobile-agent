@@ -34,7 +34,7 @@ GoSosmed MCP Hub menghubungkan model AI langsung ke runtime ponsel Android melal
                         │ (Internal Persistent WebSocket Hub)
                         ▼
 ┌──────────────────────────────────────────────┐
-│        HP Fisik Android (BYOD v1.2.0)        │
+│        HP Fisik Android (BYOD v1.2.24)       │
 │   - AgentAccessibilityService (In-Memory)    │
 │   - AnnotatedScreenshotHelper (ROI Zoom)     │
 │   - Local Wireless ADB Loopback (Port 5555)  │
@@ -85,7 +85,7 @@ Semua keputusan observasi, navigasi, dan sentuhan WAJIB berpegang pada 5 pilar b
 | **Menggunakan loop sleep manual** untuk menunggu transisi halaman. | Panggil **`wait_for_node(text=..., timeout_ms=4000)`** (polling 80ms di RAM HP). |
 | **Klik lalu tunggu secara terpisah** (2 turn LLM terbuang). | Panggil **`click_and_wait`** (Compound Action Protokol v2 — 1 turn selesai). |
 | **Menebak koordinat $X, Y$** dari visual kasar. | Ambil koordinat `center.x, center.y` dari elemen bernomor di JSON `annotated_screenshot`. |
-| **Mengetik dengan `setText`** saat field sudah berisi teks lama. | Gunakan **`replace_text(text=..., submit=true)`** (otomatis bersihkan field dan sembunyikan soft keyboard). |
+| **Mengetik dengan `setText`** saat field sudah berisi teks lama. | Gunakan **`replace_text(text=..., submit=true)`** untuk membersihkan field dan mengirim Enter (saat `submit=false`, keyboard tidak ditutup dengan `keyevent BACK` buta). |
 
 ---
 
@@ -116,13 +116,13 @@ Setiap tugas automasi wajib mengikuti alur baku berikut:
 ### Kelompok A: Observasi Visual & Layar
 1. **`annotated_screenshot` (PRIMARY OBSERVATION)**:
    - Input: `scale: 0.5` (opsional), `quality: 75`, `roi: [x1, y1, x2, y2]` (opsional untuk crop zoom), `serial`
-   - Output: `image_base64` JPEG berkotak nomor oranye `[1]`, `[2]`, dan array JSON `elements`:
+   - Output: `image_base64` JPEG berkotak nomor oranye `[1]`, `[2]`, `system_nav_top` (bila window `com.android.systemui` navigation bar terdeteksi), dan array JSON `elements`:
      ```json
-     { "id": 1, "class": "Button", "text": "Posting", "bounds": [1010,2520,1130,2640], "center": {"x": 1070, "y": 2580} }
+     { "id": 1, "package": "com.example.app", "class": "Button", "resource_id": "com.example.app:id/post", "text": "Posting", "bounds": [1010,2520,1130,2640], "center": {"x": 1070, "y": 2580}, "clickable": true, "editable": false, "focused": false }
      ```
 2. **`wait_for_node` (PRIMARY WAITING ENGINE)**:
    - Input: `text`, `content_desc`, `resource_id`, `timeout_ms: 4000`, `serial`
-   - Output: `{"found": true, "elapsed_ms": 120}`
+   - Output: `{"found": true, "elapsed_ms": 120, "current_package": "com.example.app", "node": {"text": "...", "content_desc": "...", "resource_id": "...", "class_name": "...", "node_id": "..."}}`
    - *Kelebihan: Deteksi langsung di memori HP, tanpa serialisasi XML.*
 3. **`check_security_challenge` (GUARD CAPTCHA/2FA)**:
    - Input: `serial`
@@ -144,8 +144,8 @@ Setiap tugas automasi wajib mengikuti alur baku berikut:
 9. **`tap`**:
    - Input: `x`, `y`, `serial` (ambil dari koordinat `center.x, center.y` hasil `annotated_screenshot`).
 10. **`replace_text` (PRIMARY TEXT INPUT)**:
-    - Input: `text` (wajib), `submit: true/false` (opsional IME Search/Go), `serial`
-    - Mengosongkan field, mengisi teks via Unicode clipboard, dan menutup virtual keyboard.
+    - Input: `text` (wajib), `submit: true/false` (opsional `KEYCODE_ENTER`), `serial`
+    - Mengosongkan field, mengisi teks via Unicode clipboard/aksi node, dan mengembalikan `submitted` serta `keyboard_dismissed` berdasarkan hasil eksekusi nyata (tanpa mengirim `keyevent BACK` buta saat `submit=false`).
 11. **`setText`**: Ketik teks ke field yang sedang fokus tanpa menghapus teks lama.
 12. **`swipe`**: Input `x1`, `y1`, `x2`, `y2`, `duration_ms: 300` (untuk scroll timeline/feed/reels).
 13. **`press_key`**: Kirim tombol sistem navigasi: `ENTER`, `SEARCH`, `BACK`, `HOME`.
@@ -164,7 +164,7 @@ Setiap tugas automasi wajib mengikuti alur baku berikut:
     - Mengunduh aset media ke `/sdcard/DCIM/Camera` dan memicu MediaScanner agar langsung muncul teratas di galeri aplikasi.
 19. **`list_media`**: Memeriksa file media aktif pada galeri perangkat.
 20. **`cleanup_media`**:
-    - Menghapus massal video bekas pengujian (`gosmed_*`, `reel_*`, `staged_*`) menggunakan ContentResolver MediaStore Android tanpa meninggalkan ghost files.
+    - Menghapus massal berkas staging bekas pengujian (`gosmed_*`, `gososmed_*`, `reel_*`, `staged_*`, `post_*`, termasuk varian `.trashed-*`/`.pending-*` & `DCIM/GoSosmed`) menggunakan ContentResolver MediaStore Android tanpa meninggalkan ghost files.
 
 ### Kelompok E: Manajemen Perangkat & Akun
 21. **`list_devices`**: Daftar perangkat fisik terhubung, status baterai, dan ketersediaan agent online.

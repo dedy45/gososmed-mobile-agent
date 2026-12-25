@@ -45,7 +45,7 @@ hanyalah cangkang UI statis tanpa rahasia.
 
 ## 3. Pertahanan Berlapis GoSosmed (LocalWebServer Hardening)
 
-Mulai versi `1.2.3-dev.1`, server lokal HP dilindungi 5 lapis:
+Mulai versi `1.2.3-dev.1` (dan diperluas di `v1.2.22+`), server lokal HP dilindungi 6 lapis:
 
 ```
 [ Jaringan Wi-Fi ]
@@ -87,6 +87,11 @@ menyambung ke `ws://192.168.1.x:8765/ws`. Karena browser menyertakan header
 
 ### 3.3 Path Confinement (v1.2.22+)
 Seluruh endpoint file manager (`/api/files`, upload, delete) dibatasi secara kanonikal agar hanya dapat mengakses direktori penyimpanan eksternal publik (`/sdcard`, `/storage/emulated`, dan external storage app). Percobaan path traversal (`../`), akses `/etc`, atau pembacaan `shared_prefs` ditolak dengan `403 Forbidden` (`path_not_allowed`).
+
+### 3.4 Kebijakan Jaringan, Guardrail Shell & Batas Anti-Deteksi (v1.2.24+)
+- **Network Security Config:** Cleartext diblokir secara global (`cleartextTrafficPermitted="false"`) dengan trust anchor System Root CA saja. Pengecualian cleartext hanya diberikan untuk loopback `127.0.0.1` dan `localhost` (`includeSubdomains="false"`) agar CloudPhone/Redroid dapat terhubung via `adb reverse`.
+- **Denylist `PrivilegedShell`:** Perintah `shell` berjalan sebagai UID 2000 (`shell`, bukan root) dan difilter oleh `BLOCKED_BINARIES` serta `BLOCKED_PATTERNS` (`reboot`, `poweroff`, `dd`, `mkfs*`, `fastboot`, `insmod`, `su`, `magisk`, `run-as`, `sys.powerctl`, `rm -r` pada path sistem).
+- **Batas Jujur Anti-Deteksi Per-App:** Fitur ini hanya mengubah setelan sistem `development_settings_enabled`, `adb_enabled`, `adb_wifi_enabled`, dan `enabled_accessibility_services`/`accessibility_enabled` saat aplikasi pilihan berada di foreground. Fitur ini tidak menembus Play Integrity, deteksi root/bootloader, maupun pemindaian nama paket.
 
 ---
 

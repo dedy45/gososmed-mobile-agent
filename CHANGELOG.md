@@ -11,6 +11,38 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.24] - 2026-12-26 (STABLE)
+
+Rilis produksi stabil (`versionCode = 76`, `versionName = "1.2.24"`) yang mempromosikan seluruh perbaikan teruji dari kanal `v1.2.24-dev.1` hingga `v1.2.24-dev.6`.
+
+### Ringkasan Perubahan Utama
+- **Stabilisasi Kontrak Real Phone & CloudPhone (`dev.1`):**
+  - `network_security_config.xml` dan `AgentWsClient` mengizinkan cleartext khusus loopback `127.0.0.1` dan `localhost` (`includeSubdomains="false"`) untuk CloudPhone/Redroid `adb reverse`, sementara domain publik tetap wajib TLS.
+  - `CMD_REPLACE_TEXT` tidak lagi mengirim `input keyevent 4` buta saat `submit=false` dan melaporkan `submitted`, `keyboard_dismissed`, serta `submit_error` dari hasil eksekusi nyata.
+  - `CMD_SHELL` mengisi `reason` terstruktur (`exit_code_<code>: <stdout/stderr maks 240 karakter>`) saat gagal; `AdbLocalShell.probeUid()` mengembalikan `-1` bila gagal parse/exception; `readUidFromStream()` mempertahankan output `id -u` saat stream ditutup.
+  - `CMD_LIST_PACKAGES` mendukung `third_party`, `scope` (`launcher` | `all` | `third_party` | `system`), dan `flags` (`-3` | `-s`) tanpa butuh ADB.
+  - `ack_frame` mendukung korelasi `binary_message_id` / `id` dan fallback `frame_seq` pada `LiveFrameSession` serta `debugFrameQueue`.
+  - `tap`/`swipe` menunggu `GestureResultCallback` lewat `CountDownLatch`; `startAppShell` dibatasi anggaran total `21_000 ms`; `DisplayPowerManager` menambah `setDisplayPowerBlocking()` (timeout `5s`) yang melapor jujur saat gagal; `AdbPortResolver` menambah probe fallback `127.0.0.1:5555`; `AgentUpdateState` mempersist cooldown sukses (`15 menit`) dan backoff gagal (`5–60 menit`).
+  - `PhysicalDisplayMetrics.getRealSize()` (`maximumWindowMetrics.bounds` API 30+) menyamakan koordinat layar fisik di `SnapshotCollector`, `AgentCommand`, `AgentWsClient`, `AgentAccessibilityService`, `RemoteControlManager`, `CaptureService`, dan `MainActivity.renderDeviceInfo()`.
+  - `AnnotatedScreenshotHelper` menyertakan metadata `package`, `resource_id`, `clickable`, `editable`, `focused`, kolaps label child non-interaktif, serta `system_nav_top`; `tapByText`, `clickAndWait`, dan `CMD_WAIT_FOR_NODE` v1 diselaraskan; eksekusi V2 dicatat di `AgentLog`.
+- **Langkah 3 Wajib & Panduan Developer Dinamis (`dev.2`):** Mengubah Langkah 3 menjadi **WAJIB** untuk mode otonom penuh, menambah indikator langsung `DEVELOPMENT_SETTINGS_ENABLED`, serta tombol **Aktifkan Developer (7–8×)** (`DeveloperOptionsGuide.kt`) yang memindai properti perangkat secara dinamis (`HyperOS`, `MIUI`, `One UI`, `ColorOS`, `Realme UI`, `OxygenOS`, `FuntouchOS/OriginOS`, `EMUI`, `MagicOS`, `HiOS/XOS`, `ZenUI/ROG UI`, dan fallback Android generik).
+- **Menu Anti-Deteksi Per-App & Perbaikan `WRITE_SECURE_SETTINGS` (`dev.2`, `dev.3`):** Menambahkan `HidingConfig`, dialog pemilihan aplikasi (`HidingUiController.kt`), sinyal `ACCESSIBILITY` dengan flag `hidingPausedByStealth` dan ADB foreground watcher, perbaikan rollback/cooldown 5 menit + self-healing `hiding_originals` pada `DynamicHidingManager.kt`, label 4 sinyal ringkas tanpa terpotong, serta diagnostik `devOptionsEnabled` jujur pada `HealthReport.kt`.
+- **Tata Letak Layar Sempit `320dp` (`dev.4`, `dev.5`):** Memendekkan badge update menjadi `v<versi> ↑`, menumpuk tombol Langkah 1 secara vertikal, mengurangi padding root/dock, serta memakai `sans-serif-medium` + `autoSizeTextType="uniform"` tanpa ellipsis di header dan navigasi bawah (`720×1280 @ 2.25x`).
+- **Fallback `CMD_SCREENSHOT` via `screencap` saat A11y Nonaktif (`dev.6`):** Mengekstrak helper `captureScreenBitmapViaShell()`, `encodeBitmapToRawScreenshot()`, `takeScreenshotRawBytesViaShell()`, `takeScreenshotBase64ViaShell()`, dan `AgentCommand.buildScreenshotResponse()` agar `CMD_SCREENSHOT` tidak menolak `a11y_disabled` ketika ADB aktif.
+- **Pembaruan Dokumentasi Publik:** Menyelaraskan `README.md`, `README.en.md`, `docs/README.md`, `docs/AGENT-COMMAND-CONTRACT.md`, `docs/SETUP-3-LANGKAH.md`, `docs/PAIRING-FLOW.md`, `docs/TRANSPORT-ADB-LOKAL.md`, `docs/SECURITY.md`, dan `skills/gososmed-mobile-mcp/SKILL.md` (beserta salinan `.agents/` dan `.claude/`) dengan kode aktual.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test & Lint Rilis:** Diverifikasi lokal pada branch `dev` (`gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain`), dengan `SUITES=48 TESTS=367 FAILURES=0 ERRORS=0 SKIPPED=0` dan `0` error `lintVitalRelease` sejak `v1.2.24-dev.6`, serta dijalankan ulang untuk bump `1.2.24` (`versionCode = 76`).
+- **HP Fisik `2c76b8a3` (Xiaomi Redmi `2312DRA50G`, HyperOS `OS2.0.205.0.VNRIDXM`, Android 15 API 35, `1220×2712 @ 3.0x`):** Di-upgrade in-place ke `v1.2.24-dev.6 (75)` tanpa kehilangan data (`PID 3846`). Terhubung ke `wss://dev-api.bamsbung.id/v1/agent/ws` (`paired ✓`, RTT `87ms`), ADB aktif (`127.0.0.1:37867`), `AgentAccessibilityService` terikat, `CPU 0.0%`, `TOTAL PSS 114341 KB`, baterai `30.4°C` (`52%` mengisi daya), `0` wake lock / Wi-Fi lock tertahan (terukur pada `dev.3`: `323 acquired / 323 released`), nol `FATAL EXCEPTION` maupun spam `GoAgentHiding`. Pada `dev.3`, screenshot `/byod` `GET /v1/mobile/devices/agent-d65aed49/screenshot` sukses `200 image/jpeg` (`41771 bytes`, `610x1356` dari sumber fisik `1220x2712`). Pada `dev.2`, error `WRITE_SECURE_SETTINGS` tercatat sekali tanpa loop sebelum restart HyperOS, lalu `GoAgentHiding` mencatat `allOk=true` setelah izin diberikan; panduan `HyperOS (OS2.0)` membuka `MyDeviceInfoActivity`; dialog 4 sinyal tampil rapi pada `dev.3`.
+- **CloudPhone `V08 Cloud 30D (E2E)` (`cp-7d9a745624f3`, `OnePlus HD1900`, Android 16 API 36, `720×1280 @ 2.25x`):** Self-update via GitHub dari `v1.2.23` ke `v1.2.24-dev.5` lalu `v1.2.24-dev.6 (75)`. Dipasangkan ulang (`Development`), `ADB Wireless: aktif (uid 0, port 5555)`, `Phantom Guard: aktif`, `Keyboard Virtual: aktif`. `GET /v1/mobile/devices/cp-7d9a745624f3/screenshot?format=jpeg&scale=0.5&q=60` mengembalikan `200 OK image/jpeg` (`26562 bytes`) dengan A11y OFF (`screenshot 515ms ✓`, `shell screencap fallback`). Header `Agent GoSosmed`, badge `v1.2.24-dev.5 ↑`, dan kelima tab bawah tampil utuh tanpa ellipsis di `320dp`.
+- **MuMuPlayer (`emulator-5554`, `SM-A156E`, Android 15):** Matriks kontrak P0–P2 tervalidasi pada `dev.1`/`dev.2` dan tata letak `320dp` (`720×1280 @ 360dpi`) tervalidasi pada `dev.4`.
+- **Batas Belum Terverifikasi:**
+  - Siklus penuh **Anti-Deteksi Per-App** (masuk dan keluar aplikasi perbankan nyata) di `2c76b8a3` belum dijalankan agar sesi ADB aktif tidak terputus; jalur error `WRITE_SECURE_SETTINGS` dan pemulihan `allOk=true` sudah teramati live.
+  - Pada CloudPhone `V08` setelah instalasi `dev.6`, izin `Aksesibilitas`, `Izin Overlay`, dan `Izin Notifikasi` masih berstatus OFF (`2/5 OK`) karena tombol `Segarkan Agent AI` sempat timeout di UI.
+  - CloudPhone Redroid `cp-a1a901e2e966` (Android 13) belum diperbarui ke `1.2.24`.
+  - Variabel lingkungan server `GOSOSMED_AGENT_LATEST_VERSION` (masih `1.2.20` di `dev-app.bamsbung.id/byod`) adalah tugas deployment repositori privat terpisah (`AGENTS.md` §1.1).
+  - Penyelarasan alias dual-repo Protocol v2 (`docs/AGENT-COMMAND-CONTRACT.md` §6.5) masih menunggu penyesuaian di sisi backend Go.
+
 ## [1.2.24-dev.6] - 2026-12-26 (DEV)
 
 Prerelease dev (`versionCode = 75`, `versionName = "1.2.24-dev.6"`) untuk memperbaiki bug fallback screenshot tanpa Aksesibilitas yang ditemukan langsung di tab `Log` CloudPhone `V08` (Android 16).
@@ -20,7 +52,7 @@ Prerelease dev (`versionCode = 75`, `versionName = "1.2.24-dev.6"`) untuk memper
 
 ### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
 - **JVM Unit Test & Lint Rilis:** `gradle testDebugUnitTest lintVitalRelease --no-daemon --console=plain` lulus (`SUITES=48 TESTS=367 FAILURES=0 ERRORS=0 SKIPPED=0`, `0` error `lintVitalRelease`), termasuk tes regresi `screenshot falls back to shell screencap instead of returning a11y_disabled when ADB is available` di `ContractStabilizationTest.kt` (gagal sebelum perbaikan, lulus sesudah perbaikan).
-- **Menunggu verifikasi live:** Pemasangan APK bertanda tangan `v1.2.24-dev.6` pada CloudPhone `V08` (Android 16) dan HP fisik `2c76b8a3`.
+- **Verifikasi Live:** Terpasang dan tervalidasi pada CloudPhone `V08` (`cp-7d9a745624f3`, Android 16: `200 OK image/jpeg` `26562 bytes`, `screenshot 515ms ✓` `shell screencap fallback` saat A11y OFF) dan HP fisik `2c76b8a3` (upgrade in-place `PID 3846`, terhubung ke `wss://dev-api.bamsbung.id/v1/agent/ws`, nol crash).
 
 ## [1.2.24-dev.5] - 2026-12-26 (DEV)
 
@@ -31,7 +63,7 @@ Prerelease dev (`versionCode = 74`, `versionName = "1.2.24-dev.5"`) yang menunta
 
 ### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
 - **Uji visual `320dp` MuMuPlayer (`720×1280 @ 360dpi`):** `Agent GoSosmed`, `v1.2.24-dev.4 (73)`, `Layar: 720×1280 @ 2.25x`, dan `Beranda` / `Setup` / `Diagnostik` / `Log` / `Legal` tampil penuh dalam satu baris tanpa pemotongan maupun ellipsis.
-- Menunggu hasil test JVM, lint rilis, dan pemasangan APK bertanda tangan `v1.2.24-dev.5` pada HP fisik `2c76b8a3`.
+- **Verifikasi Live CloudPhone `V08` (`720×1280 @ 2.25x`):** Header `Agent GoSosmed`, badge `v1.2.24-dev.5 ↑`, dan kelima tab bawah tampil utuh tanpa ellipsis. `gradle testDebugUnitTest lintVitalRelease` lulus (`SUITES=48 TESTS=366 FAILURES=0 ERRORS=0 SKIPPED=0`).
 
 ## [1.2.24-dev.4] - 2026-12-26 (DEV)
 

@@ -33,25 +33,24 @@ Detail teknis (kedua cara berujung sama):
    `register_ack` {ok, error?}
 6a. ok:true  → device terdaftar & online di dasbor (terikat ke pemilik kode)
 6b. ok:false → agent BERHENTI mencoba ulang; user memasukkan kode baru
-7. Heartbeat ping tiap ~15s  ───────────►  server balas pong
+7. Heartbeat ping tiap ~20s  ───────────►  server balas pong (`HEARTBEAT_MS = 20000L`)
    (jeda baca 45s di server mematikan koneksi zombie)
 8. Command server→HP: dump / tap / text /
    back / home / startApp / screenshot ──►  dieksekusi via AccessibilityService,
    ◄─────────────────────────────────────  hasil dikirim balas ke server
 ```
 
-### Persiapan HP (sekali saja, dipandu UI agent v0.4.0)
+### Persiapan HP (sekali saja, dipandu tab Setup UI agent)
 
 Aplikasi agent memandu 3 langkah berurutan:
 
-1. **Aktifkan Aksesibilitas** — tombol membuka langsung Setelan → Aksesibilitas.
-2. **Bebaskan dari hemat baterai** — tombol memanggil
-   `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (penting untuk Xiaomi/Oppo/
-   Vivo/Realme yang agresif membunuh service latar belakang).
-3. **Hubungkan** — lewat tautan dasbor (otomatis) atau ketik kode (cadangan).
+1. **Aktifkan Aksesibilitas (Wajib)** — tombol membuka langsung Setelan → Aksesibilitas (dan Info Aplikasi untuk membuka *Restricted settings* di Android 13/14+).
+2. **Tampilkan di Atas Aplikasi Lain (Wajib)** — pengecualian *Background Activity Launch* Android 10+. (Pada tab Setup juga tersedia pintasan bebas hemat baterai.)
+3. **Otomasi Lanjutan / Wireless ADB (Wajib untuk mode otonom penuh)** — dilengkapi tombol **Aktifkan Developer (7–8×)** dinamis semua merek HP (`DeveloperOptionsGuide.kt`) dan pairing lokal via notifikasi `RemoteInput`.
 
-Mode teknis (log, uji lokal, override URL server) tersembunyi dan hanya untuk
-pengembang: buka dengan tap 7× pada nomor versi di halaman utama.
+Setelah izin dasar aktif, hubungkan ke server lewat tautan dasbor (otomatis), pindai QR, atau ketik kode 8 karakter (cadangan).
+
+Mode teknis (log, uji lokal, override URL server) tersembunyi dan hanya untuk pengembang: buka dengan ketuk 7× pada kartu info perangkat (`deviceInfoTv`). Ketuk badge versi di header sekarang langsung membuka dialog **Versi & Pembaruan GoSosmed** (tidak pernah memicu Mode Debug).
 
 ## Pairing ADB lokal (Otomasi Lanjutan)
 
@@ -96,7 +95,7 @@ HP (agent APK)                          Server (GoSosmed agenthub)
    `register_ack` {ok, error?}
 5a. ok:true  → device terdaftar & online di dasbor (terikat ke pemilik kode)
 5b. ok:false → agent BERHENTI mencoba ulang; user memasukkan kode baru
-6. Heartbeat ping tiap ~15s  ───────────►  server balas pong
+6. Heartbeat ping tiap ~20s  ───────────►  server balas pong
    (jeda baca 45s di server mematikan koneksi zombie)
 7. Command server→HP: dump / tap / text /
    back / home / startApp / screenshot ──►  dieksekusi via AccessibilityService,

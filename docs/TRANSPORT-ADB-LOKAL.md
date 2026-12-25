@@ -39,7 +39,7 @@ dari HP. Jadi tidak ada port masuk yang dibuka ke internet.
 
 ## 3. Arsitektur dua tingkat
 
-| | **Tier 2 — Accessibility** (WAJIB) | **Tier 1 — Shell ADB** (OPSIONAL) |
+| | **Tier 2 — Accessibility** (WAJIB) | **Tier 1 — Shell ADB** (WAJIB untuk mode otonom penuh) |
 |---|---|---|
 | Syarat | Layanan aksesibilitas + izin overlay | Kedua syarat Tier 2 **plus** ADB ter-pair |
 | `transport` | `accessibility` | `shell_adb` |
@@ -49,9 +49,7 @@ dari HP. Jadi tidak ada port masuk yang dibuka ke internet.
 | Wake | `WAKE_LOCK` (bisa ditolak OEM) | `input keyevent 224` |
 | Sifat | Best-effort | Deterministik |
 
-**Aturan desain yang tidak boleh dilanggar:** tidak ada fitur yang HANYA bisa
-jalan di Tier 1. Setiap fitur wajib punya jalur degradasi jujur ke Tier 2, dan
-perbedaan keandalan harus terlihat di UI.
+**Aturan desain yang tidak boleh dilanggar:** jalur degradasi ke Tier 2 tetap dijaga untuk pembacaan layar dasar dan aksi sederhana, sementara mode otonom penuh (anti-BAL, `am force-stop`, `DisplayPower`, fallback `screencap`, dan Anti-Deteksi Per-App) wajib memakai Tier 1. Perbedaan keandalan selalu ditampilkan jujur di UI.
 
 **Bukti Tier 2 bisa berhasil:** akun Instagram pernah `verified` tanpa shell ADB.
 
@@ -99,7 +97,7 @@ dari trik itu, sehingga lebih aman untuk rilis jangka panjang.
 | Connect + temukan port otomatis | `connectTls(context, timeout)` |
 | Jalankan perintah | `openStream("shell:")` → `AdbStream.openInputStream()/openOutputStream()` |
 
-`connectTls` melakukan penemuan host dan port otomatis; untuk perangkat/OEM yang membatasi mDNS (`NsdManager`), APK melengkapinya dengan `AdbPairingPortDiscovery`, `AdbPortResolver`, serta input manual `host:port`.
+`connectTls` melakukan penemuan host dan port otomatis; untuk perangkat/OEM yang membatasi mDNS (`NsdManager`), APK melengkapinya dengan `AdbPairingPortDiscovery`, `AdbPortResolver` (termasuk probe fallback loopback `127.0.0.1:5555` untuk CloudPhone/Redroid), serta input manual `host:port`. Pairing pengguna berjalan lewat foreground service `AdbPairingService` dengan notifikasi inline `RemoteInput` (tanpa kartu overlay). Pada `AdbLocalShell.probeUid()`, output `id -u` dipertahankan lewat `readUidFromStream()` saat stream ditutup cepat, dan gagal parse/exception mengembalikan `-1` (bukan fallback diam-diam ke `2000`).
 
 ## 5. Perbandingan dengan pendekatan yang DITOLAK
 
@@ -119,7 +117,7 @@ dari trik itu, sehingga lebih aman untuk rilis jangka panjang.
 | Dependensi LGPL (SPAKE2) | README library | Aman untuk distribusi APK; cukup atribusi |
 | Pairing hilang setiap reboot | Batas Android 11+ | Status harus jujur; Tier 2 tetap jalan |
 | Tidak kompatibel dengan Shizuku terpasang | README LADB | Tidak masalah: v0.9.0 tidak memakai Shizuku. Bila user masih punya Shizuku, minta uninstall |
-| mDNS bisa dibatasi MIUI/HyperOS | Pengalaman OEM | Sediakan input manual `host:port` sebagai jalur kedua |
+| mDNS bisa dibatasi MIUI/HyperOS | Pengalaman OEM | Sediakan input manual `host:port` sebagai jalur kedua; aktifkan *Debugging USB (Setelan keamanan)* dan restart HP bila `WRITE_SECURE_SETTINGS` atau `INJECT_EVENTS` masih ditolak |
 
 ## 7. Cara memverifikasi (untuk operator)
 

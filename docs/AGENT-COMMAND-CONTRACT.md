@@ -57,7 +57,7 @@ Saat koneksi WebSocket terbuka, `AgentWsClient.register()` mengirimkan pesan reg
     "sdk_int": 35,
     "screen": "1220x2712",
     "density": "3.0x",
-    "agent_version": "1.2.22",
+    "agent_version": "1.2.24",
     "installed_platforms": ["com.instagram.android", "com.ss.android.ugc.trill"]
   }
 }
@@ -141,7 +141,7 @@ Response (APK → Server):
 | `executeBatch` | `steps[]`, `timeout_total_ms?` | `BatchResult` (`status`, langkah, `reason_code?`) | Eksekusi batch berantai di perangkat |
 | `dump` *(Legacy)* | — | `{ "xml", "package" }` | **Deprecated** untuk alur AI baru; pertahankan hanya untuk kompatibilitas mundur |
 | `dumpWindows` *(Legacy)* | — | `{ "windows[]", "activePackage" }` | **Deprecated**; gunakan `observe` (v2) |
-| `screenshot` *(Legacy)* | `scale?`, `format?`, `quality?` | `{ "format", "data" }` | **Deprecated**; gunakan `annotatedScreenshot` atau `observe` |
+| `screenshot` *(Legacy)* | `scale?`, `format?`, `quality?` | `{ "format", "data" }` | **Deprecated**; gunakan `annotatedScreenshot` atau `observe`. Bila `AgentAccessibilityService.instance == null` namun ADB shell aktif, otomatis fallback ke `screencap -p \| base64` (bukan `a11y_disabled`). |
 | `tap` / `tapByText` / `tapFirstClickable` / `setText` *(Legacy)* | Koordinat / `text` | `{ "ok": true \| false, "bounds?", "center?" }` (`tapByText` mencocokkan `text`, `content_desc`, dan `viewIdResourceName`, clamp di atas nav bar, dan mengembalikan `bounds` + `center`) | **Deprecated** untuk kartu baru; gunakan `resolve` + `actNode`/`actAndVerify` (v2) |
 
 ### 3.4 Batas Keamanan `shell` (`PrivilegedShell`)
@@ -201,7 +201,7 @@ Hasil command `capabilities` (dan `capabilitiesSnapshot` ketika Aksesibilitas be
 ```json
 {
   "protocol_versions": [1, 2],
-  "agent_version": "1.2.22",
+  "agent_version": "1.2.24",
   "api_level": 35,
   "manufacturer": "Xiaomi",
   "model": "2312DRA50G",
@@ -227,7 +227,7 @@ Hasil command `capabilities` (dan `capabilitiesSnapshot` ketika Aksesibilitas be
 }
 ```
 
-- `adb_uid`: `2000` = hak `shell` (normal), `0` = root, `-1` = belum terhubung atau hasil `probeUid()` gagal parse/exception (tidak lagi fallback diam-diam ke `2000`).
+- `adb_uid`: `2000` = hak `shell` (normal), `0` = root (mis. teramati pada CloudPhone `V08` Android 16), `-1` = belum terhubung atau hasil `probeUid()` gagal parse/exception (tidak lagi fallback diam-diam ke `2000`).
 - `a11y_enabled` vs `a11y_ready`: `a11y_enabled` menandakan layanan aktif di konfigurasi OS; `a11y_ready` menandakan instance service terikat dan siap membaca window saat ini.
 - Disarankan TTL cache singkat (maks 60 detik) di sisi pemanggil karena sesi Wireless ADB mati saat perangkat reboot.
 
@@ -344,7 +344,7 @@ Response gagal (`ok: false`):
 
 ### 6.5 Catatan Sinkronisasi Dual-Repo Protocol v2 (`Go` ↔ `APK`)
 
-Kontrak kawat Protocol v2 pada kode APK belum diubah sepihak pada `v1.2.24-dev.1`. Sebelum mengunci perubahan v2 lintas repo (`gososmed-dev/internal/agenthub` dan `gososmed-mobile-agent`), koordinasikan tabel kompatibilitas dua arah berikut:
+Kontrak kawat Protocol v2 pada kode APK belum diubah sepihak pada `v1.2.24`. Sebelum mengunci perubahan v2 lintas repo (`gososmed-dev/internal/agenthub` dan `gososmed-mobile-agent`), koordinasikan tabel kompatibilitas dua arah berikut:
 
 | Area Schema | Field Sisi Go (`agenthub`) | Field Sisi APK Saat Ini | Strategi Transisi Kompatibel Dua Arah |
 |---|---|---|---|

@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 75 = 1.2.24-dev.6 (DEV) — allow CMD_SCREENSHOT to fall back to ADB screencap when A11y is off (caught live on CloudPhone V08 Android 16).
-        versionCode = 75
-        versionName = "1.2.24-dev.6"
+        // versionCode 76 = 1.2.24 (STABLE) — promoted from 1.2.24-dev.6 after real-phone (HyperOS Android 15), CloudPhone V08 (Android 16), and MuMuPlayer (Android 15) verification.
+        versionCode = 76
+        versionName = "1.2.24"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.

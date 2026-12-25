@@ -92,8 +92,10 @@ cara lain, dan ini bukan kekurangan aplikasi kita.
   Tidak ada data yang dikirim ke luar karena langkah ini.
 - **Harus diulang setiap HP reboot.** Android otomatis mematikan Debug
   nirkabel saat HP dinyalakan ulang. Ini perilaku Android, bukan aplikasi kita.
-- Bila tidak dilakukan, aplikasi tetap berfungsi — hanya dengan kemampuan
-  terbatas, dan UI akan mengatakannya secara jujur.
+- Mode Aksesibilitas saja hanya cukup untuk pembacaan layar dasar dan jalur
+  cadangan lama. Untuk mode otonom penuh (`am start` bebas BAL, `am force-stop`,
+  `input tap/swipe`, `DisplayPower`, fallback `screencap`, dan **Anti-Deteksi
+  Per-App**), Langkah 3 wajib aktif.
 
 ### Cara mengaktifkan Opsi Pengembang (sekali saja)
 
@@ -109,7 +111,7 @@ Ringkasan jalur umum bila Anda membuka manual (ketuk 7× cepat, sebagian perangk
   1. Buka **Setelan > Tentang telepon** (About phone).
   2. Ketuk baris **"Versi OS"** (HyperOS) atau **"Versi MIUI"** (MIUI) sebanyak **7 kali** dengan cepat hingga muncul pesan *"Sekarang Anda adalah seorang developer!"*.
   3. Lokasi menu: Kembali ke Setelan utama → **Setelan tambahan > Opsi pengembang**.
-  4. *Catatan penting Xiaomi:* Di dalam Opsi Pengembang, selain mengaktifkan **Debug nirkabel**, pastikan juga mengaktifkan **"Debugging USB (Setelan keamanan)"** jika perangkat memintanya.
+  4. *Catatan penting Xiaomi/HyperOS:* Di dalam Opsi Pengembang, selain mengaktifkan **Debug nirkabel**, aktifkan juga **"Debugging USB (Setelan keamanan)"**. Pada beberapa versi HyperOS (`OS2.0`), bila `WRITE_SECURE_SETTINGS` atau `INJECT_EVENTS` masih ditolak setelah diaktifkan, matikan lalu nyalakan ulang Debugging USB dan **restart HP** satu kali.
 
 * **Samsung (One UI):**
   1. Buka **Pengaturan > Tentang ponsel > Informasi perangkat lunak** (About phone > Software information).
@@ -126,10 +128,28 @@ Ringkasan jalur umum bila Anda membuka manual (ketuk 7× cepat, sebagian perangk
   2. Ketuk **"Nomor versi"** (Build number) sebanyak **7 kali**.
   3. Lokasi menu: Kembali ke Pengaturan utama → **Sistem > Opsi developer**.
 
+* **Huawei (EMUI) & Honor (MagicOS):**
+  1. Buka **Pengaturan > Tentang ponsel**.
+  2. Ketuk **"Nomor bentukan"** (Build number) sebanyak **7 kali**.
+  3. Lokasi menu: **Sistem & pembaruan > Opsi pengembang**.
+
+* **Transsion — Infinix / TECNO / itel (HiOS / XOS) & ASUS (ZenUI / ROG UI):**
+  1. Buka **Pengaturan > Ponsel saya / Tentang ponsel**.
+  2. Ketuk **"Nomor bentukan"** (Build number) sebanyak **7 kali**.
+  3. Lokasi menu: **Sistem > Opsi pengembang**.
+
 * **Google Pixel / Motorola / Android Murni (AOSP):**
   1. Buka **Setelan > Tentang ponsel**.
   2. Geser ke bagian paling bawah, ketuk **"Nomor build"** (Build number) sebanyak **7 kali**.
   3. Lokasi menu: Kembali ke Setelan utama → **Sistem > Opsi developer**.
+
+> Catatan: Untuk OnePlus (**OxygenOS**), jalur menu mengikuti keluarga OPPO/Realme (**Tentang perangkat > Versi > Nomor kompilasi**).
+
+### Fitur Anti-Deteksi Per-App (Opsional, Membutuhkan ADB Aktif)
+
+Di bawah Langkah 3 tersedia kartu **Anti-Deteksi Per-App** untuk memilih aplikasi yang memicu penyembunyian sementara 4 sinyal sistem: **Opsi Pengembang**, **USB Debugging**, **Wireless Debugging** (memiliki peringatan karena dapat memutus sesi ADB), dan **Aksesibilitas** (memakai pemantau foreground berbasis ADB dengan batas waktu pemulihan 10 menit). Gunakan tombol **Pulihkan Sekarang** untuk mengembalikan semua setelan seketika.
+
+> **Batas jujur:** Fitur ini hanya mengatur setelan sistem `development_settings_enabled`, `adb_enabled`, `adb_wifi_enabled`, dan `enabled_accessibility_services`/`accessibility_enabled`. Fitur ini **tidak** menembus Play Integrity, deteksi root/bootloader, maupun pemindaian nama paket.
 
 ### Cara melakukan pairing (v0.9.6 — cara yang benar)
 
@@ -183,7 +203,6 @@ restart"**, itu memang keadaannya — cukup hubungkan ulang dengan cara di atas.
 | Notifikasi pairing tidak muncul | Izin Notifikasi belum diberikan | Tab Setup → baris Notifikasi → **Izinkan** |
 | Muncul "Kode pairing salah/kedaluwarsa" | Kode sudah lewat 10 menit, atau layar kode sempat ditutup | Buat kode baru, lalu ketik lewat notifikasi **tanpa** menutup layar kode |
 | Muncul "Port pairing belum terdeteksi" | Debug nirkabel belum aktif saat kode diketik | Aktifkan Debug nirkabel dulu, lalu coba lagi |
-| Notifikasi pairing tidak muncul | Izin Notifikasi belum diberikan | Tab Setup → baris Notifikasi → **Izinkan** |
 | Muncul "Koneksi otomasi terputus" | Debug nirkabel dimatikan sistem | Nyalakan lagi lalu pairing |
 | Otomasi berhenti sendiri setelah beberapa menit | Penghemat baterai mematikan aplikasi | Atur "Tanpa batasan" (lihat catatan MIUI) |
 | Semua berhasil tapi profil terbaca salah | Aplikasi sosial login sebagai akun berbeda | Periksa akun mana yang login di aplikasi itu |

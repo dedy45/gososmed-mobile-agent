@@ -13,14 +13,14 @@ Aplikasi ini menghubungkan HP Android fisik ke server otomasi GoSosmed **tanpa P
 [![System Status](https://img.shields.io/badge/status-status.bamsbung.id-10b981)](https://status.bamsbung.id)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Versi Aktif: `v1.2.23` (Stabil / Production Channel).**
+> **Versi Aktif: `v1.2.24` (Stabil / Production Channel).**
 > Sumber kebenaran versi (*Single Source of Truth*): `app/build.gradle.kts` (`versionName`) dan [GitHub Releases](https://github.com/dedy45/gososmed-mobile-agent/releases).  
 > **Mandiri & Terintegrasi Penuh:** Sejak v0.9.0, transport shell setara ADB UID 2000 terintegrasi langsung di dalam APK. Anda **tidak lagi membutuhkan Shizuku** atau perkakas tambahan pihak ketiga.
 ---
 
-## 📱 Tangkapan Layar Aplikasi (Mode Produksi v1.2.1)
+## 📱 Tangkapan Layar Aplikasi (Referensi Antarmuka v1.2.1)
 
-Antarmuka native Android GoSosmed Agent dirancang dengan tema gelap modern (*modern dark theme*), navigasi intuitif, dan transparansi sistem tingkat enterprise:
+Antarmuka native Android GoSosmed Agent dirancang dengan tema gelap modern (*modern dark theme*), navigasi intuitif, dan transparansi sistem tingkat enterprise (tangkapan layar diambil dari v1.2.1; v1.2.24 menambahkan panduan Opsi Pengembang dinamis, kartu Anti-Deteksi Per-App, dan tata letak responsif `320dp`):
 
 | **1. Beranda & Status BYOD** | **2. Setup 3-Langkah** | **3. Telemetri & Kesehatan HP** | **4. Log Realtime & Privasi** |
 |:---:|:---:|:---:|:---:|
@@ -43,7 +43,7 @@ GoSosmed Agent merekayasa arsitektur **Dual-Engine** native Android yang bekerja
 │ • Pelukis Set-of-Marks (Ember 2048)  │ • Peluncur Aplikasi Langsung (am)   │
 │ • Deteksi Elemen Semantik Tak-Klik   │ • MediaScanner Broadcast Trigger     │
 │ • Refleks Native Fast-Polling (80ms) │ • Mode Kunci Kecerahan Global (1%)   │
-│ • Aksi Semantik ACTION_CLICK         │ • Shell Whitelist Terkendali         │
+│ • Aksi Semantik ACTION_CLICK         │ • Shell Denylist Terkendali (UID 2000)│
 └──────────────────────────────────────┴──────────────────────────────────────┘
                                   │
                   Koneksi Keluar (Outbound WSS / TLS 1.3)
@@ -60,17 +60,19 @@ APK ini menyediakan **28+ perintah native** berkinerja tinggi yang dirancang khu
 
 | Kategori | Perintah Native | Keunggulan Arsitektur & Efisiensi Token |
 |---|---|---|
-| **AI Vision & Marks** | `annotatedScreenshot` | Menghasilkan Set-of-Marks berpenanda nomor oranye `[1]`, `[2]` tepat di atas tombol fisik. Dilengkapi **Region of Interest (ROI)** sub-region cropping untuk zoom CAPTCHA/puzzle dengan token super hemat (~85 token). |
-| **Compound Action** | `clickAndWait` | Mengetuk elemen target dan langsung menunggu transisi layar muncul dalam satu siklus memori HP. **Memangkas 50% putaran giliran komunikasi LLM.** |
-| **Refleks Cepat** | `waitForNode` | Native in-memory polling (80ms, latensi <200ms) tanpa overhead serialisasi XML mentah. |
-| **Teks & Formulir** | `replaceText` | Mengosongkan kolom, mengetik teks unicode (emoji & karakter lokal), otomatis menyembunyikan keyboard, dan opsi `submit: true` untuk eksekusi pencarian instan. |
+| **AI Vision & Marks** | `annotatedScreenshot` | Menghasilkan Set-of-Marks berpenanda nomor oranye `[1]`, `[2]` tepat di atas tombol fisik (`PhysicalDisplayMetrics.getRealSize()`), metadata elemen lengkap (`package`, `clickable`, `resource_id`, `editable`, `focused`, `system_nav_top`), dan **Region of Interest (ROI)** sub-region cropping untuk zoom CAPTCHA/puzzle (~85 token). |
+| **Compound Action** | `clickAndWait` | Mengetuk elemen target (`click_res_id` mencoba `ACTION_CLICK` + parent clickable terlebih dahulu) dan langsung menunggu transisi layar muncul dalam satu siklus memori HP. **Memangkas 50% putaran giliran komunikasi LLM.** |
+| **Refleks Cepat** | `waitForNode` | Native in-memory polling (80ms, latensi <200ms) tanpa overhead serialisasi XML mentah; v1 mengembalikan `current_package` dan `node` lengkap. |
+| **Teks & Formulir** | `replaceText` | Mengosongkan kolom, mengetik teks unicode (emoji & karakter lokal), serta opsi `submit: true` untuk eksekusi Enter. Saat `submit: false`, tidak mengirim `keyevent BACK` buta (`keyboard_dismissed: false`). |
 | **Siklus Media** | `stageMedia` | Pengunduhan aset video/foto via HTTP mandiri langsung ke MediaStore (`DCIM/Camera`) dengan validasi ukuran byte dan checksum SHA-256. |
-| **Pembersih Galeri** | `cleanupMedia` | Pembersihan berkas duplikat/sementara secara legal melalui `ContentResolver.delete()` dan `MediaScannerConnection` agar galeri bersih tanpa file hantu. |
+| **Pembersih Galeri** | `cleanupMedia` | Pembersihan berkas duplikat/sementara secara legal melalui `ContentResolver.delete()` dan `MediaScannerConnection` untuk 5 awalan staging (`gosmed_*`, `gososmed_*`, `reel_*`, `staged_*`, `post_*`, termasuk `.trashed-*`/`.pending-*` & `DCIM/GoSosmed`). |
 | **Deterministik v2** | `observe`, `resolve`, `actAndVerify` | Eksekusi berbasis `snapshot_id`, verifikasi transisi settle, resolusi *clickable ancestor*, dan proteksi ambiguitas (*zero ambiguous taps*). Memancarkan `verified`, `action_performed`, dan `nodes_digest` deterministik. |
 | **Paritas Maestro** | `scrollUntilVisible`, `spatialFilter` | Pengguliran native in-memory hingga elemen masuk area aman viewport (15%–85% layar) dan seleksi elemen 2D geometris relatif (`below`, `above`, `leftOf`, `rightOf`) berbasis jarak Euclidean terdekat. |
+| **Fallback Screenshot** | `screenshot` | Otomatis memakai `screencap -p \| base64` via ADB bila `AccessibilityService` nonaktif atau `takeScreenshot` gagal pada perangkat headless (mis. Redroid/CloudPhone). |
+| **Daftar Paket** | `listPackages` | Mendukung `scope` (`launcher`, `all`, `third_party`, `system`), `third_party`, dan `flags` (`-3`/`-s`) via `PackageManager.getInstalledApplications(0)` tanpa butuh ADB. |
 | **Live Remote Control** | `startLocalServer`, `remoteControl` | Streaming layar H.264 perangkat keras 60 FPS (WebCodecs/MSE) dan injeksi input sentuhan langsung melalui browser lokal Wi-Fi (Port 8765/8766). |
-| **Manajemen Daya** | `globalDim` | Mengunci kecerahan sistem ke 1% via shell ADB agar baterai dingin dan layar AMOLED bebas *burn-in* selama automasi 24/7. |
-| **Diagnostik Sistem** | `health`, `capabilities` | Pelaporan komprehensif status koneksi WS, kesiapan Accessibility, baterai, suhu, dan lisensi pabrikan (OEM). |
+| **Manajemen Daya** | `globalDim`, `setDisplayPower` | Mengunci kecerahan sistem ke 1% atau mengontrol daya layar headless (blocking timeout `5s` dengan status jujur bila shell gagal). |
+| **Diagnostik Sistem** | `health`, `capabilities` | Pelaporan komprehensif status koneksi WS, kesiapan Accessibility, `devOptionsEnabled`, `adb_uid` (`-1` saat gagal/putus), baterai, suhu, dan lisensi pabrikan (OEM). |
 ---
 ## 🎮 Remote Live Streaming & Kontrol Jarak Jauh (Dual-Engine H.264 / WebCodecs)
 
@@ -104,8 +106,8 @@ Karena agent ini berjalan di perangkat pribadi dan meminta izin **Accessibility 
 * **Sesi Login Tetap di HP:** Pengguna melakukan login secara manual di aplikasi resmi (Instagram, TikTok, dsb.). Kredensial tidak pernah keluar dari penyimpanan aman aplikasi target.
 
 ### 2. Isolasi Penyimpanan Berkas (Strict Scoped Storage Isolation)
-* **Kamera Pribadi 100% Aman:** Logika penghapusan media dikunci secara kriptografis dan selektif hanya pada awalan `gosmed_*`, `reel_*`, dan `staged_*`.
-* **Berkas Pribadi Terlindungi:** Foto keluarga, video pribadi, dan dokumen kamera (`IMG_*`, `VID_*`, WhatsApp Media) **dijamin secara hukum dan kode tidak akan pernah disentuh atau dihapus**.
+* **Kamera Pribadi 100% Aman:** Logika penghapusan media dibatasi ketat hanya pada 5 awalan staging: `gosmed_*`, `gososmed_*`, `reel_*`, `staged_*`, dan `post_*` (termasuk varian `.trashed-*`/`.pending-*` dan direktori `DCIM/GoSosmed`).
+* **Berkas Pribadi Terlindungi:** Foto keluarga, video pribadi, dan dokumen kamera (`IMG_*`, `VID_*`, WhatsApp Media) **dijamin secara kode tidak disentuh atau dihapus**.
 
 ### 3. Penjaga Keamanan Shell (`PrivilegedShell`)
 * Eksekusi shell ADB lokal dijaga oleh `PrivilegedShell.BLOCKED_BINARIES` dan `BLOCKED_PATTERNS` yang memblokir biner serta pola destruktif sebelum dijalankan (termasuk `reboot`, `poweroff`, `dd`, `mkfs`, `fastboot`, `insmod`, `su`, `magisk`, `run-as`, dan penghapusan partisi/data root).
@@ -117,8 +119,8 @@ Karena agent ini berjalan di perangkat pribadi dan meminta izin **Accessibility 
 ### 5. Verifikasi Tanda Tangan Kriptografis (Device Attestation)
 * APK mengekstrak SHA-256 fingerprint sertifikat penandatangan resminya (`74197a2440023bdb4eee85b1fc7d1585387b14b32f4a4c87b22978d7f28f27fa`) saat runtime dan menyertakannya di handshake registrasi WebSocket. Backend memverifikasi tanda tangan ini untuk memastikan hanya build resmi GoSosmed yang dapat tersambung, secara efektif menolak APK modifikasi pihak ketiga yang tidak sah.
 
-### 6. Proteksi Anti-MITM Proxy & Strict TLS Modern
-* Seluruh pertukaran data ditegakkan melalui TLS 1.2/1.3 (`MODERN_TLS`/`RESTRICTED_TLS`) dan diproteksi via `network_security_config.xml` yang hanya mempercayai System Root CA resmi untuk domain `bamsbung.id`. Sertifikat CA kustom pengguna (Charles Proxy, Burp Suite, mitmproxy) ditolak secara otomatis untuk mencegah penyadapan data.
+### 6. Proteksi Anti-MITM Proxy, Strict TLS Modern & Pengecualian Loopback
+* Seluruh pertukaran data publik ditegakkan melalui TLS 1.2/1.3 (`MODERN_TLS`/`RESTRICTED_TLS`) dan diproteksi via `network_security_config.xml` yang hanya mempercayai System Root CA resmi (`cleartextTrafficPermitted="false"` secara global). Sertifikat CA kustom pengguna (Charles Proxy, Burp Suite, mitmproxy) ditolak otomatis. Pengecualian cleartext hanya diizinkan pada loopback `127.0.0.1` dan `localhost` (`includeSubdomains="false"`) untuk CloudPhone/Redroid via `adb reverse`.
 
 ### 7. Optimalisasi Memori Tanpa Kebocoran (Zero-Leak Lifecycle)
 * Alokasi bitmap Set-of-Marks didekode langsung secara mutable (`inMutable = true`) tanpa kloning ganda 12,6 MB, dan seluruh resource grafik diproteksi dalam siklus blok `try ... finally` yang ketat, menjamin nol kebocoran memori pada sesi operasi jangka panjang.
@@ -142,17 +144,19 @@ Agent ini memanfaatkan **Accessibility Service untuk otomasi antarmuka**. Kebija
 > Panduan interaktif dan pemecahan masalah selengkapnya dapat dibaca di **[Panduan Setup 3 Langkah](docs/SETUP-3-LANGKAH.md)** dan **[Indeks Dokumentasi Teknis](docs/)**.
 
 ```bash
-# Pasang biner APK via ADB (atau salin langsung ke penyimpanan HP)
-adb install -r app-debug.apk
+# Unduh app-release.apk bertanda tangan dari GitHub Releases lalu pasang via ADB
+adb install -r app-release.apk
 ```
 
 1. **Langkah 1 — Aksesibilitas (Wajib):**  
    Buka **Setelan → Aksesibilitas → GoSosmed Agent** → Aktifkan.
 2. **Langkah 2 — Tampilkan di Atas Aplikasi Lain (Wajib):**  
    Buka **Setelan → Aplikasi → GoSosmed Agent → Tampilkan di atas aplikasi lain** → Aktifkan. (Pada ROM Xiaomi/HyperOS, aktifkan juga *Autostart*).
-3. **Langkah 3 — Wireless ADB / Kontrol Lanjutan (Sangat Disarankan):**  
-   Aktifkan **Opsi Pengembang → Debug Nirkabel**. Tekan tombol **Hubungkan** di aplikasi agent untuk memicu pairing lokal otomatis ke `127.0.0.1`.
-4. **Layar Redup Otomasi (Opsional):**  
+3. **Langkah 3 — Wireless ADB / Kontrol Lanjutan (Wajib untuk Mode Otonom Penuh):**  
+   Ketuk tombol **Aktifkan Developer (7–8×)** agar aplikasi memindai merek, model, dan skin Android HP Anda secara dinamis (`HyperOS`, `MIUI`, `One UI`, `ColorOS`, `Realme UI`, `OxygenOS`, `FuntouchOS/OriginOS`, `EMUI`, `MagicOS`, `HiOS/XOS`, `ZenUI/ROG UI`, dan fallback Android generik), lalu aktifkan **Opsi Pengembang → Debug Nirkabel** dan tekan **Hubungkan** untuk pairing lokal ke `127.0.0.1`. (Pada Xiaomi/HyperOS, aktifkan juga *Debugging USB (Setelan keamanan)* dan restart HP bila `WRITE_SECURE_SETTINGS` belum aktif.)
+4. **Anti-Deteksi Per-App (Opsional, Butuh ADB):**  
+   Mengelola penyembunyian sementara 4 sinyal sistem (`DEVELOPER_OPTIONS`, `USB_DEBUGGING`, `WIRELESS_DEBUGGING`, dan `ACCESSIBILITY` dengan ADB foreground watcher) untuk aplikasi yang dipilih pengguna. *Batas jujur:* fitur ini tidak menembus Play Integrity, deteksi root/bootloader, atau pemindaian nama paket.
+5. **Layar Redup Otomasi (Opsional):**  
    Nyalakan switch **"Layar Redup Otomasi"** di bawah Wireless ADB untuk mengunci kecerahan layar ke 1% saat agent bekerja semalaman.
 
 ---

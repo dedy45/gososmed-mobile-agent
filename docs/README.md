@@ -39,12 +39,12 @@ Berikut adalah daftar kapabilitas dan perintah aktual yang terimplementasi pada 
 
 | Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
 |---|---|---|---|
-| `annotatedScreenshot` | Aksesibilitas | Mengambil tangkapan layar dengan kotak Set-of-Marks bernomor `[1]`, `[2]` + JSON elemen interaktif, mendukung pemotongan `roi`. | Skala koordinat terikat ke `DisplayMetrics` layar fisik; resource bitmap langsung di-recycle di blok `finally`. |
-| `clickAndWait` | Aksesibilitas | Mengetuk elemen target lalu menunggu kondisi transisi layar dalam satu siklus memori perangkat. | Menghindari loop polling berulang lintas jaringan. |
-| `waitForNode` / `waitForSettle` | Aksesibilitas | Menunggu kemunculan elemen atau redanya animasi UI langsung di memori perangkat. | Dibatasi timeout eksplisit. |
+| `annotatedScreenshot` | Aksesibilitas | Mengambil tangkapan layar dengan kotak Set-of-Marks bernomor `[1]`, `[2]` + JSON elemen interaktif (`package`, `resource_id`, `clickable`, `editable`, `focused`, `system_nav_top`), mendukung pemotongan `roi`. | Skala koordinat memakai `PhysicalDisplayMetrics.getRealSize()` (`maximumWindowMetrics.bounds` pada API 30+); label child non-interaktif dikolaps ke parent clickable; bitmap di-recycle di blok `finally`. |
+| `clickAndWait` | Aksesibilitas | Mengetuk elemen target (`click_res_id` mencoba `ACTION_CLICK` + climbing parent clickable terlebih dahulu) lalu menunggu kondisi transisi layar dalam satu siklus memori perangkat. | Menghindari loop polling berulang lintas jaringan. |
+| `waitForNode` / `waitForSettle` | Aksesibilitas | Menunggu kemunculan elemen atau redanya animasi UI langsung di memori perangkat; `waitForNode` v1 menyertakan `current_package` dan `node` lengkap. | Dibatasi timeout eksplisit. |
 | `nodeInspector` | Aksesibilitas | Mengambil atribut lengkap satu node (`class`, `text`, `content_desc`, `resource_id`, `bounds`, `center`, flag interaktif) tanpa dump XML penuh. | Kolom sandi otomatis diredaksi; hanya mengembalikan 1 node tercocok. |
 | `checkSecurityChallenge` | Aksesibilitas | Mendeteksi dialog CAPTCHA, Puzzle Slide, 2FA, atau Checkpoint akun di memori perangkat. | Mengembalikan sinyal `human_intervention_required: true` agar otomasi berhenti (*fail-closed*). |
-| `dump` / `dumpWindows` / `screenshot` / `package` | Aksesibilitas | Perintah observasi legacy v1 untuk kompatibilitas mundur (XML uiautomator, daftar window, tangkapan layar base64, paket foreground). | `dump` dan `screenshot` berstatus deprecated untuk alur AI baru; gunakan `observe` atau `annotatedScreenshot`. |
+| `dump` / `dumpWindows` / `screenshot` / `package` | Aksesibilitas (+ADB fallback untuk `screenshot`) | Perintah observasi legacy v1 untuk kompatibilitas mundur (XML uiautomator, daftar window, tangkapan layar base64, paket foreground). `screenshot` otomatis fallback ke `screencap -p \| base64` bila A11y mati dan ADB aktif. | `dump` dan `screenshot` berstatus deprecated untuk alur AI baru; gunakan `observe` atau `annotatedScreenshot`. |
 
 ### 3. Navigasi Sistem, Gestur & Input Teks
 
@@ -52,7 +52,7 @@ Berikut adalah daftar kapabilitas dan perintah aktual yang terimplementasi pada 
 |---|---|---|---|
 | `back` / `home` / `recents` / `notify` | Aksesibilitas | Menekan tombol sistem Android (`GLOBAL_ACTION_BACK`, `HOME`, `RECENTS`, `NOTIFICATIONS`). | Standar navigasi global OS Android. |
 | `tap` / `tapByText` / `tapFirstClickable` / `swipe` | ADB / Aksesibilitas | Mengetuk koordinat/elemen atau menggeser layar `(x1, y1) -> (x2, y2)`. | Mengutamakan `input` ADB UID 2000 bila aktif, fallback ke `dispatchGesture()` aksesibilitas. |
-| `setText` / `replaceText` | Aksesibilitas (+ADB opsional) | Mengisi teks ke kolom input aktif; `replaceText` membersihkan kolom, menyembunyikan keyboard, atau mengirim `KEYCODE_ENTER` bila `submit: true`. | Hanya berjalan pada node input yang valid/fokus. |
+| `setText` / `replaceText` | Aksesibilitas (+ADB opsional) | Mengisi teks ke kolom input aktif; `replaceText` membersihkan kolom dan mengirim `KEYCODE_ENTER` bila `submit: true`. Saat `submit: false`, tidak mengirim `keyevent BACK` buta (`keyboard_dismissed: false`). | Hanya berjalan pada node input yang valid/fokus; `submitted` mencerminkan hasil eksekusi nyata. |
 | `setClipboard` / `copyText` / `pasteText` / `eraseText` | Clipboard / Aksesibilitas | Mengelola clipboard sistem, menyalin/menempel teks pada node target, atau menghapus $N$ karakter ke belakang. | `setClipboard` berjalan *service-free*; `pasteText` memakai `ACTION_PASTE` dengan fallback keyevent `279`. |
 | `volume_up` / `volume_down` / `power` / `rotate` | Aksesibilitas / Remote Control | Mengontrol volume, tombol daya, dan rotasi layar. | Dieksekusi melalui `RemoteControlManager`. |
 | `wake` | WakeLock / ADB | Menyalakan layar saat padam untuk kesiapan sesi otomasi. | Menggunakan wakelock resmi bertenggang atau `input keyevent` ADB; tidak dapat membuka kunci PIN/pola pengguna. |
@@ -62,7 +62,7 @@ Berikut adalah daftar kapabilitas dan perintah aktual yang terimplementasi pada 
 | Tool / Perintah | Izin Sistem | Deskripsi Fungsi | Batasan & Keamanan |
 |---|---|---|---|
 | `startApp` / `killApp` | Package / Overlay / ADB | Membuka aplikasi target (dengan verifikasi foreground) atau menghentikan proses aplikasi. | `startApp` memakai overlay 1×1 untuk pengecualian BAL Android 10+ bila tanpa ADB; `am force-stop` penuh hanya aktif bila ADB UID 2000 terhubung. |
-| `hasPackage` / `listPackages` | Package Visibility | Memeriksa ketersediaan paket atau daftar aplikasi launcher terpasang (*service-free*). | Hanya membaca informasi paket launcher melalui `PackageManager`. |
+| `hasPackage` / `listPackages` | Package Visibility | Memeriksa ketersediaan paket atau daftar aplikasi terpasang (*service-free*); `listPackages` mendukung `scope` (`launcher`\|`all`\|`third_party`\|`system`), `third_party`, dan `flags` (`-3`\|`-s`) via `getInstalledApplications(0)`. | Default tanpa argumen hanya membaca launcher apps; filter `-3`/`third_party` bekerja tanpa ADB. |
 | `stageMedia` / `scanMedia` / `addMedia` / `cleanupMedia` | Internet / Storage | Mengunduh aset media ke galeri (`MediaStore`) dengan deduplikasi pra-staging, memicu `MediaScanner`, dan membersihkan berkas staging sementara secara *fail-closed*. | `stageMedia` memvalidasi checksum SHA-256 & byte length serta mencegah duplikat ` (1).mp4`; `cleanupMedia` **hanya** menghapus awalan `gosmed_*`, `gososmed_*`, `reel_*`, `staged_*`, `post_*` dan melapor `ok: false` bila ada sisa berkas. |
 | `globalDim` / `setDisplayPower` / `displaySize` / `displayDensity` / `restartSystemUi` | Shell ADB (UID 2000) | Mengatur kecerahan redup (1%), daya tampilan headless, ukuran/DPI layar (`wm`), atau me-restart `SystemUI`. | Berjalan *service-free*; membutuhkan sesi ADB lokal aktif untuk perubahan level sistem. |
 
@@ -80,6 +80,13 @@ Berikut adalah daftar kapabilitas dan perintah aktual yang terimplementasi pada 
 | `ping` / `health` / `capabilities` | Tidak butuh (*service-free*) | Mengecek koneksi hidup, kesehatan subsistem, dan kapabilitas runtime perangkat (`protocol_versions: [1, 2]`). | Tidak memerlukan `AccessibilityService` aktif agar status perangkat tetap terpantau jujur. |
 | `adbPair` | Wi-Fi Multicast | Memulai atau memeriksa status pairing ADB nirkabel lokal (`127.0.0.1`) memakai TLS + SPAKE2 (`libadb-android`). | Berjalan lokal di loopback HP tanpa aplikasi pihak ketiga (Shizuku sudah dihapus sejak v0.9.0). |
 | `shell` | Shell ADB (UID 2000) | Menjalankan perintah shell Android dengan hak `shell` (UID 2000). | **Penjaga Keamanan (`PrivilegedShell`)**: Memblokir biner destruktif di `BLOCKED_BINARIES` (`reboot`, `poweroff`, `halt`, `dd`, `mkfs*`, `fastboot`, `insmod`, `su`, `magisk`, `run-as`, dll.) serta pola berbahaya `BLOCKED_PATTERNS` (`sys.powerctl`, `rm -r` pada `/`, `/data`, `/system`, `/sdcard`, dll.). Tidak pernah berjalan sebagai root. |
+
+### 7. Panduan Developer Dinamis & Anti-Deteksi Per-App (`v1.2.24+`)
+
+| Fitur | Komponen | Deskripsi Fungsi | Batasan Jujur |
+|---|---|---|---|
+| **Panduan Opsi Pengembang Dinamis** | `DeveloperOptionsGuide.kt` | Memindai `Build.MANUFACTURER`, `Build.BRAND`, `Build.MODEL`, versi Android, dan properti sistem (`HyperOS`, `MIUI`, `One UI`, `ColorOS`, `Realme UI`, `OxygenOS`, `FuntouchOS/OriginOS`, `EMUI`, `MagicOS`, `HiOS/XOS`, `ZenUI/ROG UI`, serta fallback Android generik) lalu membuka `ACTION_DEVICE_INFO_SETTINGS`. | Android melarang aplikasi menyalakan `DEVELOPMENT_SETTINGS_ENABLED` diam-diam tanpa akses ADB/root yang sudah aktif. |
+| **Anti-Deteksi Per-App** | `DynamicHidingManager.kt`, `HidingUiController.kt`, `HidingModels.kt` | Menyembunyikan sementara 4 sinyal (`DEVELOPER_OPTIONS`, `USB_DEBUGGING`, `WIRELESS_DEBUGGING`, dan `ACCESSIBILITY` dengan ADB foreground watcher + timeout aman 10 menit) untuk daftar aplikasi pilihan pengguna, lengkap dengan self-healing `hiding_originals` dan cooldown error 5 menit. | Tidak menembus Play Integrity, deteksi root/bootloader, maupun pemindaian nama paket. Membutuhkan izin `WRITE_SECURE_SETTINGS` via ADB aktif. |
 
 ---
 
