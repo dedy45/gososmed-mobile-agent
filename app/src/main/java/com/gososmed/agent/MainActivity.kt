@@ -631,7 +631,12 @@ class MainActivity : AppCompatActivity() {
         val latest = AgentUpdateState.latestVersion
         val hasUpdate = AgentUpdateState.isNewer(current)
         versionTv.text = if (hasUpdate) {
-            "v$current (Update ✨)"
+            "v$current ↑"
+        } else {
+            "v$current (${BuildConfig.VERSION_CODE})"
+        }
+        versionTv.contentDescription = if (hasUpdate) {
+            getString(R.string.update_status_available, latest)
         } else {
             "v$current (${BuildConfig.VERSION_CODE})"
         }

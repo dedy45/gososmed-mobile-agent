@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 72 = 1.2.24-dev.3 (DEV) — real-phone fixes for Xiaomi HyperOS 2.0 (dialog label clipping, honest ADB Wireless diagnostic, physical display size label, and WRITE_SECURE_SETTINGS guidance).
-        versionCode = 72
-        versionName = "1.2.24-dev.3"
+        // versionCode 73 = 1.2.24-dev.4 (DEV) — narrow-screen 320dp layout fixes caught on CloudPhone V08 (Android 16 720x1280).
+        versionCode = 73
+        versionName = "1.2.24-dev.4"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.

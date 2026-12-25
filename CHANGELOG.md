@@ -11,6 +11,20 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.24-dev.4] - 2026-12-26 (DEV)
+
+Prerelease dev (`versionCode = 73`, `versionName = "1.2.24-dev.4"`) untuk memperbaiki tiga bug tata letak layar sempit (`320dp`, `720×1280 @ 2.25x`) yang ditemukan langsung pada CloudPhone `V08 Cloud 30D (E2E)` (`OnePlus HD1900`, Android 16).
+
+### Perubahan Utama
+- **Header atas (`activity_main.xml`, `MainActivity.kt`):** Memendekkan badge update menjadi `v<versi> ↑` (deskripsi lengkap tetap di `contentDescription` dan dialog update), mengecilkan padding/ukuran badge `EN`, tema, dan versi, serta menambahkan `autoSizeTextType="uniform"` (`11–15sp`) pada judul `Agent GoSosmed` agar tidak terpotong menjadi `Ag...`.
+- **Navigasi bawah (`activity_main.xml`):** Mengurangi `paddingHorizontal` dock dari `12dp` menjadi `4dp` dan mengunci seluruh label tab ke satu baris (`singleLine="true"`, `autoSize 8–10sp`) agar `Diagnostik` tidak terbungkus dua baris.
+- **Tombol Langkah 1 (`activity_main.xml`):** Menumpuk `openAppInfoBtn` dan `openAccessibilityBtn` secara vertikal penuh (`match_parent`) agar `Buka Aksesibilitas` tidak patah kata di layar `320dp`.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test, Build, & Lint:** `gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain` lulus (`SUITES=48 TESTS=366 FAILURES=0 ERRORS=0 SKIPPED=0`, `0` error `lintVitalRelease`).
+- **Uji WebSocket Live HP fisik `2c76b8a3` (`v1.2.24-dev.3`):** Terhubung ke `wss://dev-api.bamsbung.id/v1/agent/ws` (`paired ✓`, RTT `60–160 ms`), `ADB` aktif di `127.0.0.1:42141`, `/byod` screenshot `GET /v1/mobile/devices/agent-d65aed49/screenshot` sukses `200 image/jpeg` (`610x1356` dari sumber fisik `1220x2712`), `RAM Agent` `81950 KB` (~80 MB), `CPU 0.0%`, suhu `32.3°C`.
+- **Menunggu verifikasi ulang:** Pemasangan APK dev bertanda tangan `v1.2.24-dev.4` pada HP fisik `2c76b8a3` dan CloudPhone `V08` (`OnePlus HD1900`, Android 16, `720×1280`).
+
 ## [1.2.24-dev.3] - 2026-12-25 (DEV)
 
 Prerelease dev (`versionCode = 72`, `versionName = "1.2.24-dev.3"`) berisi perbaikan temuan uji nyata pada Xiaomi Redmi `2312DRA50G` (HyperOS `OS2.0.205.0.VNRIDXM`, Android 15 API 35).
