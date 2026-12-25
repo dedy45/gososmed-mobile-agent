@@ -380,18 +380,7 @@ class CaptureService : Service() {
         if (projectionDead) return
         try {
             val dm = resources.displayMetrics
-            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-            val (realW, realH) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
-                val bounds = wm.maximumWindowMetrics.bounds
-                bounds.width() to bounds.height()
-            } else if (wm != null) {
-                val point = Point()
-                @Suppress("DEPRECATION")
-                wm.defaultDisplay.getRealSize(point)
-                point.x to point.y
-            } else {
-                dm.widthPixels to dm.heightPixels
-            }
+            val (realW, realH) = com.gososmed.agent.PhysicalDisplayMetrics.getRealSize(this)
 
             // Skalakan proporsional sesuai rasio layar fisik asli (misal 1220x2712 -> 720x1600 kelipatan 16)
             val isPortrait = realW <= realH

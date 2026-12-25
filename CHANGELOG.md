@@ -11,6 +11,73 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.24-dev.2] - 2026-12-25 (DEV)
+
+Prerelease dev (`versionCode = 71`, `versionName = "1.2.24-dev.2"`) di atas `1.2.24-dev.1`.
+
+### Perubahan Utama
+- **Langkah 3 Wajib & Panduan Aktivasi Developer Dinamis Semua Tipe HP (`DeveloperOptionsGuide.kt`, `MainActivity.kt`, `activity_main.xml`, `strings.xml`, `docs/SETUP-3-LANGKAH.md`):**
+  - Mengubah label Langkah 3 dari `OPSIONAL` menjadi `WAJIB` (mode otonom penuh membutuhkan `shell_adb`).
+  - Menambahkan indikator langsung `Opsi Pengembang: AKTIF ✓ / BELUM AKTIF` (`Settings.Global.DEVELOPMENT_SETTINGS_ENABLED`) dan tombol **Aktifkan Developer (7–8×)** yang memindai `Build.MANUFACTURER`, `Build.BRAND`, `Build.MODEL`, `Build.VERSION.RELEASE`/`SDK_INT`, dan properti sistem (`HyperOS`, `MIUI`, `One UI`, `ColorOS/Realme UI/OxygenOS`, `FuntouchOS/OriginOS`, `EMUI`, `MagicOS`, `HiOS/XOS`, `ZenUI/ROG UI`, serta fallback Android generik), lalu membuka `Settings.ACTION_DEVICE_INFO_SETTINGS` dengan highlight `build_number`.
+  - Menyatakan jujur bahwa Android melarang aplikasi menyalakan `DEVELOPMENT_SETTINGS_ENABLED` diam-diam tanpa akses ADB/root yang sudah aktif.
+- **Menu Anti-Deteksi Per-App & Opsi Sembunyikan Aksesibilitas dengan ADB Watcher (`HidingModels.kt`, `DynamicHidingManager.kt`, `HidingUiController.kt`, `AgentAccessibilityService.kt`):**
+  - Menambahkan `HidingConfig` persisten (`SharedPreferences("hiding_config")`), dialog pencarian & pemilihan aplikasi **Anti-Deteksi Per-App** (`DEVELOPER_OPTIONS`, `USB_DEBUGGING`, `WIRELESS_DEBUGGING` dengan peringatan putus ADB, dan `ACCESSIBILITY`), switch master, serta tombol **Pulihkan Sekarang**.
+  - Menambahkan sinyal `Signal.ACCESSIBILITY` dengan flag `AgentAccessibilityService.hidingPausedByStealth` (mencegah `a11y-watchdog` di `onUnbind()` membatalkan penyembunyian) dan **ADB foreground watcher** (`dumpsys activity activities`, `ForegroundDumpParser`, timeout aman `10 menit`) yang memulihkan `enabled_accessibility_services` lebih dulu sebelum `accessibility_enabled`.
+  - Menghapus klaim komentar yang tidak sesuai kode dan mencantumkan batas jujur (tidak menembus Play Integrity, deteksi root/bootloader, atau pemindaian nama paket).
+- **Perbaikan `WRITE_SECURE_SETTINGS` & Self-Healing `hiding_originals` (`DynamicHidingManager.kt`, `MainActivity.kt`, `HidingUiController.kt`):**
+  - Ditemukan saat inspeksi HP fisik Android 15 (HyperOS `OS2.0`, `persist.security.adbinput=0`): `settings put` yang ditolak `SecurityException: WRITE_SECURE_SETTINGS` sebelumnya tetap meninggalkan kunci di `hiding_originals`, lalu `restoreAll()` berulang kali mencetak `allOk=false` tanpa detail error atau jeda cooldown.
+  - `hideSignal()` dan `hideAccessibilitySignal()` sekarang menyimpan nilai asli hanya setelah `settings put` sukses (serta rollback `enabled_accessibility_services` bila `accessibility_enabled` gagal).
+  - `restoreSignal()` dan `restoreAccessibilitySignal()` memeriksa nilai sistem saat ini lebih dulu untuk membersihkan kunci usang warisan `v1.2.23`, mencatat alasan error nyata (`lastHidingError`), menerapkan cooldown 5 menit pada kegagalan `WRITE_SECURE_SETTINGS` (tombol **Pulihkan Sekarang** memakai `force = true`), dan menampilkannya di kartu serta dialog **Anti-Deteksi Per-App**.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test, Build, & Lint:** `gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain` lulus (`SUITES=48 TESTS=365 FAILURES=0 ERRORS=0 SKIPPED=0`, `0` error lint rilis).
+- **Uji Live MuMuPlayer (`127.0.0.1:16384`, Android 15 / API 35, `v1.2.24-dev.2` `versionCode 71`):**
+  - Tab Setup menampilkan kartu `LANGKAH 3 — WAJIB`, status dinamis `Opsi Pengembang: BELUM AKTIF · One UI (Samsung SM-A156E • Android 15 (API 35))`, dan tombol `Aktifkan Developer (7–8×)`.
+  - Mengetuk `Aktifkan Developer (7–8×)` membuka dialog `Aktifkan Opsi Pengembang`, dan tombol `Buka Tentang Ponsel` membuka `com.android.settings/.Settings$MyDeviceInfoActivity`.
+  - Kartu `Anti-Deteksi Per-App` menampilkan `Aktif · 16 app · ADB siap`, dialog `Kelola Daftar App` menampilkan pencarian, checkbox `Tampilkan aplikasi sistem`, dan daftar aturan aktif (`Dev, USB Debug`), dan mengetuk salah satu aplikasi membuka dialog 4 sinyal (`Opsi Pengembang`, `USB Debugging`, `Wireless Debugging`, `Aksesibilitas`).
+  - Tidak ada crash `FATAL EXCEPTION` di `AndroidRuntime`.
+- **Batas Belum Terverifikasi:** Build tetap berlabel **`-dev`** karena toggling live `adb_enabled=0` / `development_settings_enabled=0` / `accessibility_enabled=0` pada aplikasi perbankan nyata belum dijalankan (menghindari putusnya sesi ADB MuMuPlayer saat validasi), dan deteksi skin OEM selain perangkat emulator aktif baru diverifikasi lewat unit test JVM (`DeveloperOptionsGuideTest`).
+
+## [1.2.24-dev.1] - 2026-12-25 (DEV)
+
+Prerelease dev (`versionCode = 70`, `versionName = "1.2.24-dev.1"`) untuk stabilisasi dan sinkronisasi kontrak Real Phone (BYOD) serta CloudPhone (Redroid `adb reverse` / Direct-ADB) di atas `v1.2.23` (`c7e0b36`).
+
+### Perubahan Utama
+- **P0 — Loopback Cleartext, `replaceText`, `shell`/`probeUid`, `listPackages`, & `ack_frame`:**
+  - `network_security_config.xml` mengizinkan `cleartextTrafficPermitted="true"` khusus untuk `127.0.0.1` dan `localhost` (`includeSubdomains="false"`) sementara domain publik tetap diblokir. `AgentWsClient` mengizinkan `ConnectionSpec.CLEARTEXT` saat `BuildConfig.DEBUG` atau host WS adalah `127.0.0.1`/`localhost`.
+  - `CMD_REPLACE_TEXT` tidak lagi mengirim `input keyevent 4` buta saat `submit=false` dan melaporkan `submitted`, `keyboard_dismissed`, serta `submit_error` dari hasil eksekusi nyata.
+  - `CMD_SHELL` selalu mengisi `reason` terstruktur (`exit_code_<code>: <stdout/stderr maks 240 karakter>`) saat `!res.ok && res.failure == null` sambil menjaga `ShellResult.failure` tetap `null` agar fallback `startAppShell` tetap berjalan. `AdbLocalShell.probeUid()` mengembalikan `-1` saat gagal parse atau exception (tanpa fallback diam-diam ke `2000`), dan `readUidFromStream()` mempertahankan output `id -u` yang sudah terbaca saat `libadb-android` menutup stream dengan `IOException: Stream closed.` (ditemukan saat uji live MuMuPlayer Android 15).
+  - `CMD_LIST_PACKAGES` mendukung argumen opsional `third_party`, `scope` (`launcher` | `all` | `third_party` | `system`), dan `flags` (`-3` / `-s`) via `PackageManager.getInstalledApplications(0)` + `ApplicationInfo.FLAG_SYSTEM` tanpa bergantung pada ADB.
+  - Penanganan `ack_frame` mendukung fallback `frame_seq` pada `LiveFrameSession`/`FrameFlow` dan `DebugFrameEncoder.BoundedFrameQueue` tanpa menerima mismatch `binary_message_id` eksplisit.
+- **P1 — Stabilitas Gesture, Launch, DisplayPower, Screenshot, Port 5555, & Update Check:**
+  - `tap` dan `swipe` menunggu `GestureResultCallback` lewat `CountDownLatch(dur + 500ms)` di thread non-main dan membedakan `COMPLETED` / `CANCELLED` / `REJECTED` / `TIMEOUT`.
+  - `startAppShell` membatasi anggaran total 3 percobaan (`21_000 ms`, di bawah batas `25s` dan mutex `30s`).
+  - `DisplayPowerManager` menyediakan `setDisplayPowerBlocking()` (timeout `5s`) dan mengembalikan error nyata pada V1/V2 saat shell tidak tersedia, `display_power.jar` hilang, atau `app_process` gagal.
+  - `captureScreenBitmap()` menambahkan cache/cooldown singkat untuk `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT (3)` dan fallback `screencap -p | base64` (validasi header PNG) untuk headless Redroid.
+  - `AdbPortResolver` menambahkan probe fallback loopback `127.0.0.1:5555` (300 ms) saat mDNS UDP dan NSD mengembalikan `null`.
+  - `AgentUpdateState` mempersist cooldown sukses (`15 menit`) dan backoff kegagalan eksponensial (`5 -> 60 menit`) ke `SharedPreferences` agar cold launch di jaringan proxy/terbatas tidak menembak GitHub berulang.
+- **P2 — Koordinat Layar Fisik, Metadata Set-of-Marks, Paritas v1, & Log V2:**
+  - Helper kanonik `PhysicalDisplayMetrics.getRealSize()` (`WindowManager.maximumWindowMetrics.bounds` di API 30+) dipakai bersama di `SnapshotCollector`, `AgentCommand` (`annotatedScreenshot`), `AgentWsClient` (`register`), `AgentAccessibilityService` (`swipeDirection`), `RemoteControlManager`, dan `CaptureService`.
+  - `AnnotatedScreenshotHelper` menyertakan `package`, `clickable`, `resource_id`, `editable`, `focused`, kolaps label child non-interaktif di dalam parent clickable tanpa teks langsung, serta deteksi `system_nav_top` dari `com.android.systemui`.
+  - `tapByText` mencocokkan `viewIdResourceName`, memeriksa bounds positif + clamp di atas nav bar, dan mengembalikan `bounds`/`center`. `clickAndWait` (`clickResId`) mencoba `ACTION_CLICK` + climbing parent sebelum fallback koordinat. `CMD_WAIT_FOR_NODE` v1 mengembalikan `current_package` dan `node` (`text`, `content_desc`, `resource_id`, `class_name`, `node_id`) serta terdaftar eksplisit di `CONCURRENT_READONLY_COMMANDS`.
+  - `AgentCommand.executeV2WithBinary()` mencatat hasil eksekusi V2 (`v2:<cmd>`) ke `AgentLog`.
+  - Menambahkan catatan sinkronisasi dual-repo Protocol v2 di `docs/AGENT-COMMAND-CONTRACT.md` tanpa mengubah skema v2 sepihak.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test & Build:** `gradle testDebugUnitTest assembleDebug --no-daemon --console=plain` lulus (`SUITES=47 TESTS=352 FAILURES=0 ERRORS=0 SKIPPED=0`, `lintVitalRelease` lulus sebelum perbaikan `readUidFromStream()`, belum diulang sesudah perubahan 1 fungsi itu). Merged release `network_security_config.xml` terverifikasi `base-config cleartextTrafficPermitted="false"` dan `domain-config cleartextTrafficPermitted="true"` khusus `127.0.0.1` dan `localhost`.
+- **Uji Live MuMuPlayer (`127.0.0.1:16384`, Android 15 / API 35, `SM-A156E`, `900x1600`):**
+  - `AdbLocalShell.probeUid()` tidak lagi spam `IOException: Stream closed.` di `GoAgentAdbShell` setelah perbaikan `readUidFromStream()`; `adb_connected=true`, `adb_port=5555`, `adb_uid=2000`.
+  - Loopback WS `ws://127.0.0.1:18080/v1/agent/ws` via `adb reverse` berhasil terhubung (`connected` → `paired ✓`) dengan `register` mengirim `screen="900x1600"`, `protocol_versions=[1,2]`, dan `agent_version="1.2.24-dev.1"`.
+  - `v2 observe` mengembalikan `ok=true` dan `display={id:0, width:900, height:1600, rotation:0, density_dpi:320}`.
+  - `startDebugFrames` + `ack_frame` tanpa `binary_message_id` (`{"type":"ack_frame","id":99,"frame_seq":1}`) membuka frame ke-2 dalam `0.754s` (di bawah timeout auto-unblock `2.0s`).
+  - `CMD_SHELL` gagal (`pm definitely_invalid_subcommand_xyz`) mengembalikan `exit_code=255` dan `reason="exit_code_255: Unknown command: definitely_invalid_subcommand_xyz"`.
+  - `CMD_LIST_PACKAGES` dengan `third_party=true` dan `flags="-3"` mengembalikan 4 paket pihak ketiga tanpa ADB (`me.weishu.kernelsu` muncul di `pm list packages -3` dan `listPackages` default, tetapi tidak dikembalikan `getInstalledApplications(0)` di MuMuPlayer).
+  - `CMD_REPLACE_TEXT` (`submit=false`) di kolom pencarian Settings mengembalikan `replaced=true`, `submitted=false`, `keyboard_dismissed=false`, dan teks `"Wi-Fi"` tetap berada di `android:id/search_src_text` (tanpa `BACK` buta).
+  - `CMD_ANNOTATED_SCREENSHOT` menyertakan seluruh key metadata (`package`, `resource_id`, `clickable`, `editable`, `focused`) dengan `0` duplikat `clickable=false`; `system_nav_top` tidak muncul karena MuMuPlayer hanya memiliki window `StatusBar` tanpa `NavigationBar`.
+  - `CMD_WAIT_FOR_NODE` v1 (`30ms`) mengembalikan `current_package` dan `node` lengkap beserta `node_id`. `CMD_TAP_BY_TEXT` via `viewIdResourceName` mengembalikan `bounds`/`center`. `CMD_CLICK_AND_WAIT` via `click_res_id` berhasil (`386ms`). Screenshot beruntun keduanya `ok=true`. `CMD_SET_DISPLAY_POWER` (`on=true`) lulus di V1 dan V2 (`645ms`).
+  - Cooldown update GitHub tersimpan di `shared_prefs/agent.xml` (`update_next_check_at_ms - update_checked_at_ms = 900000ms` / 15 menit).
+- **Batas Belum Terverifikasi:** Build tetap berlabel **`-dev`** karena belum diuji pada HP fisik Android (OEM 3-tombol nav bar untuk `system_nav_top`, thermal endurance, `DisplayPower off` fisik, `dispatchGesture` fallback tanpa shell, `screencap -p | base64` fallback saat A11y `takeScreenshot` gagal di Redroid headless, maupun `network_security_config.xml` pada APK **release** bertanda tangan).
+
 ## [1.2.23] - 2026-12-06 (STABLE)
 
 Rilis produksi stabil (`versionCode = 69`, `versionName = "1.2.23"`) yang mempromosikan seluruh perbaikan teruji dari kanal `v1.2.23-dev.1` hingga `v1.2.23-dev.5`.

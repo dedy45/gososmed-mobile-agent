@@ -125,6 +125,17 @@ interface PrivilegedShell {
             return null
         }
 
+        fun formatFailureReason(res: ShellResult): String? {
+            if (res.ok) return null
+            if (!res.failure.isNullOrBlank()) return res.failure
+            val detail = res.stdout.trim().ifEmpty { res.stderr.trim() }.take(240)
+            return if (detail.isNotEmpty()) {
+                "exit_code_${res.exitCode}: $detail"
+            } else {
+                "exit_code_${res.exitCode}"
+            }
+        }
+
         /**
          * Memvalidasi apakah perintah aman dijalankan di seluruh segmen pipeline/subshell.
          * Mengembalikan ShellResult dengan failure="blocked: ..." jika dilarang,

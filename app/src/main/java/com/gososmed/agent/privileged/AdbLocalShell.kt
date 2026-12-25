@@ -116,6 +116,32 @@ internal class AdbLocalShell(
         internal fun needsReconnect(linkUp: Boolean, connectionHealthy: Boolean): Boolean =
             !linkUp || !connectionHealthy
 
+        internal fun parseUidOutput(raw: String): Int =
+            raw.trim().toIntOrNull()?.takeIf { it >= 0 } ?: -1
+
+        internal fun readUidFromStream(
+            readChunk: (ByteArray) -> Int,
+            timeoutMs: Long = UID_PROBE_TIMEOUT_MS,
+            nowMs: () -> Long = { System.currentTimeMillis() },
+        ): Int {
+            val sb = StringBuilder()
+            val buffer = ByteArray(64)
+            val deadline = nowMs() + timeoutMs
+            while (nowMs() < deadline) {
+                val read = try {
+                    readChunk(buffer)
+                } catch (e: java.io.IOException) {
+                    if (sb.isNotEmpty() || e.message?.contains("Stream closed", ignoreCase = true) == true) {
+                        break
+                    }
+                    throw e
+                }
+                if (read <= 0) break
+                sb.append(String(buffer, 0, read, Charsets.UTF_8))
+            }
+            return parseUidOutput(sb.toString())
+        }
+
         private const val READ_CHUNK = 8 * 1024
 
         /** Probe uid dibatasi pendek — ini hanya satu baris keluaran. */
@@ -536,6 +562,8 @@ internal class AdbLocalShell(
             activeStream = stream
             val raw = readAll(stream, timeoutMs)
             val (output, code) = AdbShellOutput.parse(raw)
+            // Keep failure=null on non-zero exit so startAppShell continues fallback attempts;
+            // AgentCommand.buildShellResultJson derives structured reason from exitCode+stdout.
             ShellResult(
                 ok = code == 0,
                 exitCode = code,
@@ -648,16 +676,8 @@ internal class AdbLocalShell(
             val stream = openStream("shell:id -u")
             activeStream = stream
             try {
-                val sb = StringBuilder()
-                val buffer = ByteArray(64)
                 val input = stream.openInputStream()
-                val deadline = System.currentTimeMillis() + UID_PROBE_TIMEOUT_MS
-                while (System.currentTimeMillis() < deadline) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    sb.append(String(buffer, 0, read, Charsets.UTF_8))
-                }
-                sb.toString().trim().toIntOrNull() ?: 2000
+                readUidFromStream(readChunk = { buf -> input.read(buf) }, timeoutMs = UID_PROBE_TIMEOUT_MS)
             } finally {
                 activeStream = null
                 try {
@@ -666,8 +686,8 @@ internal class AdbLocalShell(
                 }
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "probe uid gagal, fallback ke 2000 (ADB shell default)", t)
-            2000
+            Log.w(TAG, "probe uid gagal, nilai tetap -1 (belum diketahui)", t)
+            -1
         }
     }
 

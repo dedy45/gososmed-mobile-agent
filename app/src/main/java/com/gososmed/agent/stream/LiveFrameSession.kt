@@ -244,6 +244,10 @@ class LiveFrameSession(
         return flow.onAck(binaryMessageId)
     }
 
+    fun onAck(binaryMessageId: String?, frameSeq: Long?): Boolean {
+        return flow.onAck(binaryMessageId, frameSeq)
+    }
+
     fun stop(sessionId: String? = null): Boolean = synchronized(lock) {
         if (sessionId != null && activeConfig?.sessionId != sessionId) {
             return false

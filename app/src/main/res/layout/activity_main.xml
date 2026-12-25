@@ -785,7 +785,7 @@
                      Struktur ini mencerminkan kontrak docs/SETUP-3-LANGKAH.md:
                        Langkah 1 (WAJIB)   : Aksesibilitas
                        Langkah 2 (WAJIB)   : Izin "tampilkan di atas aplikasi lain"
-                       Langkah 3 (OPSIONAL): Otomasi Lanjutan (ADB lokal)
+                       Langkah 3 (WAJIB untuk mode otonom penuh): ADB lokal
 
                      Sebelum v0.9.0 tidak ada kartu izin overlay sama sekali,
                      padahal izin itu WAJIB (tanpa itu Android menelan permintaan
@@ -1027,6 +1027,13 @@
                         android:layout_marginTop="8dp"
                         android:text="@string/step_3_desc" />
 
+                    <TextView
+                        android:id="@+id/devOptionsStatusTv"
+                        style="@style/GosoHint"
+                        android:layout_marginTop="6dp"
+                        android:textStyle="bold"
+                        android:text="Opsi Pengembang: memeriksa..." />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1046,6 +1053,79 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
                             android:text="@string/btn_forget_adb"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnOpenDevActivator"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/btn_open_dev_activator" />
+                </LinearLayout>
+
+                <!-- Anti-Deteksi Per-App (terinspirasi Shizuku-Next) -->
+                <LinearLayout
+                    style="@style/GosoCard"
+                    android:layout_marginTop="6dp"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="@string/anti_detection_title"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/antiDetectionStatusTv"
+                                style="@style/GosoHint"
+                                android:layout_marginTop="2dp"
+                                android:text="@string/anti_detection_desc" />
+                        </LinearLayout>
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchAntiDetection"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:layout_marginStart="8dp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnManageAntiDetection"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/btn_manage_anti_detection" />
+
+                        <Button
+                            android:id="@+id/btnRestoreHidingNow"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:text="@string/btn_restore_hiding"
                             android:visibility="gone" />
                     </LinearLayout>
                 </LinearLayout>

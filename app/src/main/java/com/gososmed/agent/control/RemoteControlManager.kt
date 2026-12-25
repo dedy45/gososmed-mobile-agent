@@ -323,18 +323,6 @@ object RemoteControlManager {
     /** Physical display size matching CaptureService.reconfigure() */
     private fun getRealDisplaySize(ctx: Context?): Pair<Int, Int> {
         if (ctx == null) return 1080 to 2400
-        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
-            val bounds = wm.maximumWindowMetrics.bounds
-            bounds.width() to bounds.height()
-        } else if (wm != null) {
-            val point = Point()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealSize(point)
-            point.x to point.y
-        } else {
-            val dm = ctx.resources.displayMetrics
-            dm.widthPixels to dm.heightPixels
-        }
+        return com.gososmed.agent.PhysicalDisplayMetrics.getRealSize(ctx)
     }
 }

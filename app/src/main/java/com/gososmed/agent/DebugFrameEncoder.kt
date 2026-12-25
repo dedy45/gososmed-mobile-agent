@@ -90,6 +90,7 @@ object DebugFrameEncoder {
         val maxCapacity: Int = maxCapacity.coerceAtLeast(1)
         private val queue = ArrayDeque<QueuedFrame>()
         private val inFlightAcks = ConcurrentHashMap<String, Long>() // id -> sentTimestamp
+        private val inFlightSeqs = ConcurrentHashMap<String, Long>() // id -> frameSeq
 
         private var enqueuedCount: Long = 0L
         private var sentCount: Long = 0L
@@ -111,12 +112,26 @@ object DebugFrameEncoder {
             val frame = queue.pollFirst() ?: return null
             sentCount++
             inFlightAcks[frame.metadata.binaryMessageId] = System.currentTimeMillis()
+            inFlightSeqs[frame.metadata.binaryMessageId] = frame.metadata.frameSeq
             return frame
         }
 
         @Synchronized
         fun acknowledge(binaryMessageId: String): Boolean {
             if (inFlightAcks.remove(binaryMessageId) != null) {
+                inFlightSeqs.remove(binaryMessageId)
+                ackedCount++
+                return true
+            }
+            return false
+        }
+
+        @Synchronized
+        fun acknowledgeBySeq(frameSeq: Long): Boolean {
+            if (frameSeq <= 0L) return false
+            val matchedId = inFlightSeqs.entries.firstOrNull { it.value == frameSeq }?.key ?: return false
+            inFlightSeqs.remove(matchedId)
+            if (inFlightAcks.remove(matchedId) != null) {
                 ackedCount++
                 return true
             }
@@ -131,6 +146,7 @@ object DebugFrameEncoder {
             while (it.hasNext()) {
                 val entry = it.next()
                 if (entry.value < cutoff) {
+                    inFlightSeqs.remove(entry.key)
                     it.remove()
                     evicted++
                 }
@@ -155,6 +171,7 @@ object DebugFrameEncoder {
         fun clear() {
             queue.clear()
             inFlightAcks.clear()
+            inFlightSeqs.clear()
         }
     }
 

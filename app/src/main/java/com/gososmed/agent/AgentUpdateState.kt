@@ -12,11 +12,20 @@ package com.gososmed.agent
  * Ditulis dari thread reader OkHttp, dibaca di UI thread → semua @Volatile.
  */
 object AgentUpdateState {
-    const val AUTO_CHECK_TTL_MS = 5 * 60_000L
+    const val AUTO_CHECK_TTL_MS = 15 * 60_000L
+    const val FAILURE_BACKOFF_BASE_MS = 5 * 60_000L
+    const val FAILURE_BACKOFF_MAX_MS = 60 * 60_000L
     const val GITHUB_RELEASES_API_URL =
         "https://api.github.com/repos/dedy45/gososmed-mobile-agent/releases?per_page=20"
     const val GITHUB_RELEASES_ATOM_URL =
         "https://github.com/dedy45/gososmed-mobile-agent/releases.atom"
+
+    private const val PREF_CHECKED_AT = "update_checked_at_ms"
+    private const val PREF_NEXT_CHECK_AT = "update_next_check_at_ms"
+    private const val PREF_CONSECUTIVE_FAILURES = "update_consecutive_failures"
+    private const val PREF_LATEST_VERSION = "update_latest_version"
+    private const val PREF_APK_URL = "update_apk_url"
+    private const val PREF_LAST_ERROR = "update_last_error"
 
     data class ReleaseCandidate(
         val version: String,
@@ -29,6 +38,8 @@ object AgentUpdateState {
     @Volatile var latestIsPrerelease: Boolean = false
     @Volatile var lastError: String = ""
     @Volatile var checkedAt: Long = 0L
+    @Volatile var nextAllowedCheckAtMs: Long = 0L
+    @Volatile var consecutiveFailures: Int = 0
 
     private val atomTagRegex = Regex("""releases/tag/v?([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)""")
 
@@ -42,11 +53,66 @@ object AgentUpdateState {
         wsEnv.equals("dev", ignoreCase = true) ||
         wsUrl.contains("dev-api", ignoreCase = true)
 
+    fun failureBackoffMs(failures: Int): Long {
+        if (failures <= 0) return 0L
+        val shift = (failures - 1).coerceAtMost(4)
+        return (FAILURE_BACKOFF_BASE_MS shl shift).coerceAtMost(FAILURE_BACKOFF_MAX_MS)
+    }
+
+    fun shouldSkipAutoCheck(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nextAllowedCheckAtMs > nowMs
+
     fun isCheckStale(
         checkedAtMs: Long = checkedAt,
         nowMs: Long = System.currentTimeMillis(),
         ttlMs: Long = AUTO_CHECK_TTL_MS
-    ): Boolean = checkedAtMs <= 0L || (nowMs - checkedAtMs) >= ttlMs
+    ): Boolean {
+        if (nextAllowedCheckAtMs > nowMs) return false
+        return checkedAtMs <= 0L || (nowMs - checkedAtMs) >= ttlMs
+    }
+
+    fun recordCheckSuccess(nowMs: Long = System.currentTimeMillis()) {
+        checkedAt = nowMs
+        consecutiveFailures = 0
+        nextAllowedCheckAtMs = nowMs + AUTO_CHECK_TTL_MS
+        lastError = ""
+    }
+
+    fun recordCheckFailure(error: String, nowMs: Long = System.currentTimeMillis()) {
+        consecutiveFailures += 1
+        lastError = error
+        nextAllowedCheckAtMs = nowMs + failureBackoffMs(consecutiveFailures)
+    }
+
+    fun restoreFromPrefs(prefs: android.content.SharedPreferences) {
+        if (checkedAt == 0L) checkedAt = prefs.getLong(PREF_CHECKED_AT, 0L)
+        if (nextAllowedCheckAtMs == 0L) nextAllowedCheckAtMs = prefs.getLong(PREF_NEXT_CHECK_AT, 0L)
+        if (consecutiveFailures == 0) consecutiveFailures = prefs.getInt(PREF_CONSECUTIVE_FAILURES, 0)
+        if (latestVersion.isEmpty()) latestVersion = prefs.getString(PREF_LATEST_VERSION, "").orEmpty()
+        if (apkUrl.isEmpty()) apkUrl = prefs.getString(PREF_APK_URL, "").orEmpty()
+        if (lastError.isEmpty()) lastError = prefs.getString(PREF_LAST_ERROR, "").orEmpty()
+    }
+
+    fun persistToPrefs(prefs: android.content.SharedPreferences) {
+        prefs.edit()
+            .putLong(PREF_CHECKED_AT, checkedAt)
+            .putLong(PREF_NEXT_CHECK_AT, nextAllowedCheckAtMs)
+            .putInt(PREF_CONSECUTIVE_FAILURES, consecutiveFailures)
+            .putString(PREF_LATEST_VERSION, latestVersion)
+            .putString(PREF_APK_URL, apkUrl)
+            .putString(PREF_LAST_ERROR, lastError)
+            .apply()
+    }
+
+    internal fun resetForTest() {
+        latestVersion = ""
+        apkUrl = ""
+        latestIsPrerelease = false
+        lastError = ""
+        checkedAt = 0L
+        nextAllowedCheckAtMs = 0L
+        consecutiveFailures = 0
+    }
 
     fun selectBestRelease(releasesJson: String, includePrereleases: Boolean): ReleaseCandidate? {
         val array = org.json.JSONArray(releasesJson)

@@ -83,8 +83,20 @@ class FrameFlow(
     /**
      * Acknowledges the in-flight frame. Returns true if this ACK matched the active in-flight frame.
      */
-    fun onAck(binaryMessageId: String, nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
-        if (inFlightId == binaryMessageId) {
+    fun onAck(binaryMessageId: String, nowMs: Long = System.currentTimeMillis()): Boolean =
+        onAck(binaryMessageId = binaryMessageId, frameSeq = null, nowMs = nowMs)
+
+    fun onAck(
+        binaryMessageId: String?,
+        frameSeq: Long?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean = synchronized(lock) {
+        val matched = when {
+            !binaryMessageId.isNullOrBlank() -> inFlightId == binaryMessageId
+            frameSeq != null && frameSeq > 0L -> inFlightSeq == frameSeq
+            else -> false
+        }
+        if (matched) {
             inFlightId = null
             inFlightSeq = null
             inFlightSentAtMs = 0L

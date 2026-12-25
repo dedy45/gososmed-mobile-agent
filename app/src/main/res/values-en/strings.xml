@@ -92,9 +92,15 @@
     <string name="step_2_title">Display over other apps</string>
     <string name="step_2_desc">Since Android 10, without this permission the system silently drops requests to launch target apps from background.</string>
 
-    <string name="step_3_sub">STEP 3 — OPTIONAL</string>
+    <string name="step_3_sub">STEP 3 — REQUIRED</string>
     <string name="step_3_title">Advanced Automation (ADB)</string>
-    <string name="step_3_desc">Optional. Makes application launch deterministic and reliable (especially TikTok). Requires re-pairing on device restart.</string>
+    <string name="step_3_desc">Required for full autonomous mode (BAL-free app launches, force-stop, deterministic tap/swipe, DisplayPower, and Anti-Detection). Must be re-paired after each device restart due to Android behavior.</string>
+    <string name="btn_open_dev_activator">Enable Developer (7–8×)</string>
+    <string name="btn_open_dev_guide">Developer Guide</string>
+    <string name="anti_detection_title">Per-App Anti-Detection</string>
+    <string name="anti_detection_desc">Hides Developer Options, USB Debugging, and optionally Accessibility only while selected apps are open. Requires Step 3 ADB and does not bypass Play Integrity or root detection.</string>
+    <string name="btn_manage_anti_detection">Manage App List</string>
+    <string name="btn_restore_hiding">Restore Now</string>
 
     <!-- Support Section -->
     <string name="support_section_label">Support</string>

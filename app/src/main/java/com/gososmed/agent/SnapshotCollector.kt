@@ -30,6 +30,7 @@ object SnapshotCollector {
 
         override fun getDisplayMetrics(): SnapshotDisplay {
             val metrics = context.resources.displayMetrics
+            val (width, height) = PhysicalDisplayMetrics.getRealSize(context)
             val rotation = try {
                 val dm = context.getSystemService(android.content.Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
                 val defaultDisplay = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -44,8 +45,6 @@ object SnapshotCollector {
                 0
             }
 
-            val width = metrics.widthPixels
-            val height = metrics.heightPixels
             val densityDpi = metrics.densityDpi
 
             return SnapshotDisplay(

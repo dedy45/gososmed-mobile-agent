@@ -92,9 +92,15 @@
     <string name="step_2_title">Tampilkan di atas aplikasi lain</string>
     <string name="step_2_desc">Sejak Android 10, tanpa izin ini sistem membatalkan permintaan membuka Instagram/TikTok/Facebook/Threads/YouTube TANPA pesan error apa pun.</string>
 
-    <string name="step_3_sub">LANGKAH 3 — OPSIONAL</string>
+    <string name="step_3_sub">LANGKAH 3 — WAJIB</string>
     <string name="step_3_title">Otomasi Lanjutan (ADB)</string>
-    <string name="step_3_desc">Opsional. Membuat pembukaan aplikasi lebih andal (terutama TikTok). Cukup untuk sebagian besar pemakaian tanpa langkah ini. Perlu diulang setiap HP selesai di-restart — itu perilaku Android, bukan aplikasi ini.</string>
+    <string name="step_3_desc">Wajib untuk mode otonom penuh (am start bebas BAL, force-stop, tap/swipe deterministik, DisplayPower, dan Anti-Deteksi). Perlu dihubungkan ulang setiap HP selesai di-restart karena perilaku Android.</string>
+    <string name="btn_open_dev_activator">Aktifkan Developer (7–8×)</string>
+    <string name="btn_open_dev_guide">Panduan Developer</string>
+    <string name="anti_detection_title">Anti-Deteksi Per-App</string>
+    <string name="anti_detection_desc">Menyembunyikan Opsi Pengembang, USB Debugging, dan opsional Aksesibilitas hanya saat aplikasi pilihan Anda aktif. Membutuhkan ADB Langkah 3 dan tidak menembus Play Integrity atau deteksi root.</string>
+    <string name="btn_manage_anti_detection">Kelola Daftar App</string>
+    <string name="btn_restore_hiding">Pulihkan Sekarang</string>
 
     <!-- Dukungan -->
     <string name="support_section_label">Dukungan</string>

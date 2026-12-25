@@ -71,6 +71,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adbStatusTv: TextView
     private lateinit var adbPairBtn: Button
     private lateinit var adbForgetBtn: Button
+    private lateinit var devOptionsStatusTv: TextView
+    private lateinit var btnOpenDevActivator: Button
+    private lateinit var antiDetectionStatusTv: TextView
+    private lateinit var switchAntiDetection: MaterialSwitch
+    private lateinit var btnManageAntiDetection: Button
+    private lateinit var btnRestoreHidingNow: Button
     private lateinit var tabLayout: TabLayout
     private lateinit var panelBeranda: View
     private lateinit var panelDiagnostik: View
@@ -335,6 +341,12 @@ class MainActivity : AppCompatActivity() {
         adbStatusTv = findViewById(R.id.adbStatusTv)
         adbPairBtn = findViewById(R.id.adbPairBtn)
         adbForgetBtn = findViewById(R.id.adbForgetBtn)
+        devOptionsStatusTv = findViewById(R.id.devOptionsStatusTv)
+        btnOpenDevActivator = findViewById(R.id.btnOpenDevActivator)
+        antiDetectionStatusTv = findViewById(R.id.antiDetectionStatusTv)
+        switchAntiDetection = findViewById(R.id.switchAntiDetection)
+        btnManageAntiDetection = findViewById(R.id.btnManageAntiDetection)
+        btnRestoreHidingNow = findViewById(R.id.btnRestoreHidingNow)
         tabLayout = findViewById(R.id.tabLayout)
         panelBeranda = findViewById(R.id.panelBeranda)
         panelDiagnostik = findViewById(R.id.panelDiagnostik)
@@ -487,8 +499,11 @@ class MainActivity : AppCompatActivity() {
         // the user turns the Remote Controller switch ON and grants MediaProjection,
         // so the LAN viewer is never reachable while the app merely sits open.
         setupOemCard()
+        AgentUpdateState.restoreFromPrefs(prefs())
         refreshUpdateState()
-        checkUpdateNow(silent = true)
+        if (AgentUpdateState.isCheckStale()) {
+            checkUpdateNow(silent = true)
+        }
 
         setupTabs()
 
@@ -550,9 +565,11 @@ class MainActivity : AppCompatActivity() {
         openOverlayBtn.setOnClickListener { openOverlaySettings() }
         batteryBtn.setOnClickListener { requestBatteryExemption() }
         notifBtn.setOnClickListener { requestNotifPermission() }
-        // v0.9.0 — Langkah 3 (opsional): otomasi lanjutan lewat ADB lokal.
+        // Langkah 3 (wajib untuk mode otonom penuh): ADB lokal + aktivator Opsi Pengembang.
         adbPairBtn.setOnClickListener { showAdbPairDialog() }
         adbForgetBtn.setOnClickListener { confirmAdbForget() }
+        btnOpenDevActivator.setOnClickListener { showDeveloperActivatorDialog() }
+        setupAntiDetectionCard()
 
         // Panel log: render isi yang sudah ada + dengarkan entri baru.
         // Pemilik HP selalu melihat apa yang diminta server (transparansi).
@@ -638,7 +655,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkUpdateNow(silent: Boolean = false) {
+    private fun checkUpdateNow(silent: Boolean = false, force: Boolean = false) {
+        if (silent && !force && AgentUpdateState.shouldSkipAutoCheck()) {
+            return
+        }
         if (!updateCheckInFlight.compareAndSet(false, true)) {
             if (!silent) toast(getString(R.string.update_checking))
             return
@@ -706,8 +726,8 @@ class MainActivity : AppCompatActivity() {
                     AgentUpdateState.apkUrl = resolved.apkUrl
                     AgentUpdateState.latestIsPrerelease = resolved.isPrerelease
                 }
-                AgentUpdateState.checkedAt = System.currentTimeMillis()
-                AgentUpdateState.lastError = ""
+                AgentUpdateState.recordCheckSuccess()
+                AgentUpdateState.persistToPrefs(prefs())
 
                 val msg = if (AgentUpdateState.isNewer(current)) {
                     "Update tersedia: v${AgentUpdateState.latestVersion}"
@@ -724,7 +744,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: Exception) {
-                AgentUpdateState.lastError = e.message ?: e.javaClass.simpleName
+                AgentUpdateState.recordCheckFailure(e.message ?: e.javaClass.simpleName)
+                AgentUpdateState.persistToPrefs(prefs())
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     AgentLog.event("cek update gagal: ${AgentUpdateState.lastError}")
@@ -1185,6 +1206,113 @@ class MainActivity : AppCompatActivity() {
         if (!st.connected && st.error.isNotEmpty()) {
             adbStatusTv.append("\n${adbReasonText(st.error)}")
         }
+        refreshDevOptionsStatus()
+        refreshAntiDetectionStatus()
+    }
+
+    private fun refreshDevOptionsStatus() {
+        if (!::devOptionsStatusTv.isInitialized) return
+        val enabled = DeveloperOptionsGuide.isDeveloperOptionsEnabled(this)
+        val profile = DeveloperOptionsGuide.detectCurrentDevice()
+        devOptionsStatusTv.text = if (enabled) {
+            "Opsi Pengembang: AKTIF ✓ · ${profile.skinName}"
+        } else {
+            "Opsi Pengembang: BELUM AKTIF · ${profile.skinName} (${profile.deviceLabel})"
+        }
+        devOptionsStatusTv.setTextColor(
+            ContextCompat.getColor(this, if (enabled) R.color.status_ok else R.color.status_warn)
+        )
+        btnOpenDevActivator.text = getString(
+            if (enabled) R.string.btn_open_dev_guide else R.string.btn_open_dev_activator
+        )
+    }
+
+    private fun showDeveloperActivatorDialog() {
+        val profile = DeveloperOptionsGuide.detectCurrentDevice()
+        val enabled = DeveloperOptionsGuide.isDeveloperOptionsEnabled(this)
+        val msg = buildString {
+            append("Perangkat terdeteksi:\n").append(profile.deviceLabel).append("\n")
+            append("Antarmuka: ").append(profile.skinName).append("\n")
+            append("Status Opsi Pengembang: ").append(if (enabled) "AKTIF ✓" else "BELUM AKTIF").append("\n\n")
+            append("Android melarang aplikasi lain menyalakan Opsi Pengembang secara otomatis tanpa ADB/root yang sudah aktif. Ikuti langkah sesuai perangkat Anda:\n\n")
+            append("1. Buka ").append(profile.menuPath).append(".\n")
+            append("2. Ketuk baris \"").append(profile.targetRowName).append("\" sebanyak ")
+                .append(profile.tapCountText).append(" sampai muncul pesan mode pengembang aktif.\n")
+            append("3. Setelah aktif, buka ").append(profile.postEnableLocation)
+                .append(" lalu aktifkan Debug nirkabel.")
+            if (!profile.extraTip.isNullOrBlank()) {
+                append("\n\nCatatan: ").append(profile.extraTip)
+            }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Aktifkan Opsi Pengembang")
+            .setMessage(msg)
+            .setPositiveButton("Buka Tentang Ponsel") { _, _ ->
+                if (!DeveloperOptionsGuide.openAboutPhoneForBuildNumber(this)) {
+                    toast("Buka ${profile.menuPath} secara manual")
+                }
+            }
+            .setNegativeButton(R.string.btn_close, null)
+            .show()
+    }
+
+    private fun setupAntiDetectionCard() {
+        val manager = com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+        switchAntiDetection.isChecked = manager.getConfig().masterEnabled
+        switchAntiDetection.setOnCheckedChangeListener { _, isChecked ->
+            val current = manager.getConfig()
+            if (current.masterEnabled != isChecked) {
+                Thread {
+                    manager.saveConfig(current.copy(masterEnabled = isChecked))
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) refreshAntiDetectionStatus()
+                    }
+                }.start()
+            }
+        }
+        btnManageAntiDetection.setOnClickListener {
+            com.gososmed.agent.hiding.HidingUiController.showManagerDialog(this) {
+                refreshAntiDetectionStatus()
+            }
+        }
+        btnRestoreHidingNow.setOnClickListener {
+            Thread {
+                val ok = manager.restoreAll(force = true)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val err = manager.lastHidingError.ifEmpty { "Gagal memulihkan, pastikan ADB Langkah 3 aktif" }
+                    toast(if (ok) "Pengaturan sistem dipulihkan" else err)
+                    refreshAntiDetectionStatus()
+                }
+            }.start()
+        }
+        refreshAntiDetectionStatus()
+    }
+
+    private fun refreshAntiDetectionStatus() {
+        if (!::antiDetectionStatusTv.isInitialized) return
+        val manager = com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+        val cfg = manager.getConfig()
+        val adbReady = com.gososmed.agent.privileged.PrivilegedShellHolder.get().status().available
+        val hasHidden = manager.hasHiddenSignals()
+        if (switchAntiDetection.isChecked != cfg.masterEnabled) {
+            switchAntiDetection.isChecked = cfg.masterEnabled
+        }
+        antiDetectionStatusTv.text = buildString {
+            append(if (cfg.masterEnabled) "Aktif" else "Nonaktif")
+            append(" · ${cfg.rules.size} app")
+            append(" · ADB ").append(if (adbReady) "siap" else "belum aktif")
+            if (manager.a11yPausedByHiding) {
+                append("\nAksesibilitas sedang dijeda sementara untuk app target.")
+            } else if (hasHidden) {
+                append("\nSinyal debug sedang disembunyikan.")
+            }
+            if (manager.lastHidingError.isNotEmpty()) {
+                append("\nKendala: ${manager.lastHidingError}")
+            }
+            append("\nTidak menembus Play Integrity atau deteksi root.")
+        }
+        btnRestoreHidingNow.visibility = if (hasHidden) View.VISIBLE else View.GONE
     }
 
     /**
@@ -2468,7 +2596,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 toast("Server diatur ke $envName")
                 AgentLog.event("lingkungan server: $envName")
-                checkUpdateNow(silent = true)
+                checkUpdateNow(silent = true, force = true)
             }
         }
     }

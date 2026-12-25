@@ -32,6 +32,8 @@ object AdbPortResolver {
     const val MDNS_PORT = 5353
     const val SERVICE_NAME = "_adb-tls-connect._tcp.local"
     const val NSD_SERVICE_TYPE = "_adb-tls-connect._tcp"
+    const val DEFAULT_ADB_TCP_PORT = 5555
+    private const val LOOPBACK_HOST = "127.0.0.1"
 
     /**
      * Memeriksa apakah socket TCP pada host dan port target sedang membuka port (LISTEN).
@@ -271,26 +273,32 @@ object AdbPortResolver {
         return if (port > 0) port else null
     }
 
+    internal fun resolvePortWithFallback(
+        probe5555: (timeoutMs: Int) -> Boolean,
+        discoverUdp: () -> Int?,
+        discoverNsd: () -> Int?
+    ): Int? {
+        if (probe5555(120)) return DEFAULT_ADB_TCP_PORT
+        discoverUdp()?.let { return it }
+        discoverNsd()?.let { return it }
+        if (probe5555(300)) return DEFAULT_ADB_TCP_PORT
+        return null
+    }
+
     /**
      * Resolusi komprehensif port wireless ADB aktif pada loopback 127.0.0.1.
-     * Menggabungkan port standar 5555, UDP mDNS cepat, NsdManager, dan verifikasi socket liveness.
+     * Menggabungkan port standar 5555, UDP mDNS cepat, NsdManager, dan fallback TCP 5555.
      */
     fun discoverActiveAdbPort(context: Context?, timeoutMs: Long = 2000L): Int? {
-        // 1. Cek port standar TCP 5555 terlebih dahulu (sub-1ms)
-        if (isSocketAlive("127.0.0.1", 5555, 120)) {
-            Log.i(TAG, "Ditemukan port ADB standar 5555 aktif di loopback")
-            return 5555
+        val port = resolvePortWithFallback(
+            probe5555 = { probeMs -> isSocketAlive(LOOPBACK_HOST, DEFAULT_ADB_TCP_PORT, probeMs) },
+            discoverUdp = { discoverViaMdnsUdp(context, timeoutMs.coerceAtMost(1000L)) },
+            discoverNsd = { discoverViaNsd(context, timeoutMs.coerceAtMost(1500L)) }
+        )
+        if (port == DEFAULT_ADB_TCP_PORT) {
+            Log.i(TAG, "Ditemukan port ADB standar $DEFAULT_ADB_TCP_PORT aktif di loopback")
         }
-
-        // 2. Coba UDP mDNS cepat (50-200ms)
-        val udpPort = discoverViaMdnsUdp(context, timeoutMs.coerceAtMost(1000L))
-        if (udpPort != null) return udpPort
-
-        // 3. Fallback ke NsdManager terserialisasi (Shizuku-parity)
-        val nsdPort = discoverViaNsd(context, timeoutMs.coerceAtMost(1500L))
-        if (nsdPort != null) return nsdPort
-
-        return null
+        return port
     }
 
     /**

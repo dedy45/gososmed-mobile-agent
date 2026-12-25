@@ -7,6 +7,9 @@ import com.gososmed.agent.privileged.PrivilegedShell
 import com.gososmed.agent.privileged.PrivilegedShellHolder
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Hardware display power controller (`scrcpy --turn-screen-off` parity).
@@ -20,6 +23,13 @@ object DisplayPowerManager {
     private const val TARGET_JAR = "/data/local/tmp/display_power.jar"
     private const val LOCK_FILE = "/data/local/tmp/headless_display.lock"
     private const val LOG_FILE = "/data/local/tmp/dp.log"
+    const val DEFAULT_BLOCKING_TIMEOUT_MS = 5_000L
+
+    data class PowerResult(
+        val ok: Boolean,
+        val displayPower: Boolean,
+        val reason: String? = null
+    )
 
     @Volatile
     private var appContext: Context? = null
@@ -91,54 +101,116 @@ object DisplayPowerManager {
         return deployJarSync(ctx, shell)
     }
 
-    fun setDisplayPower(on: Boolean, onComplete: ((Boolean) -> Unit)? = null) {
+    private fun safeLogW(msg: String) {
+        try { Log.w(TAG, msg) } catch (_: RuntimeException) {}
+    }
+
+    private fun safeLogI(msg: String) {
+        try { Log.i(TAG, msg) } catch (_: RuntimeException) {}
+    }
+
+    internal fun executeDisplayPower(
+        on: Boolean,
+        shell: PrivilegedShell,
+        ensureJarPresent: (PrivilegedShell) -> Boolean = ::ensureJarPresentOnDevice,
+        sleepMs: (Long) -> Unit = { Thread.sleep(it) },
+        maxWaitForShellMs: Long = 1_000L
+    ): PowerResult {
+        var st = shell.status()
+        if (!st.available && st.paired && maxWaitForShellMs > 0L) {
+            val deadline = System.currentTimeMillis() + maxWaitForShellMs
+            while (!st.available && System.currentTimeMillis() < deadline) {
+                sleepMs(200L)
+                st = shell.status()
+            }
+        }
+        if (!st.available) {
+            val err = st.error.ifEmpty { "adb_not_connected" }
+            safeLogW("DisplayPowerManager setDisplayPower: shell not available (paired=${st.paired}, err=$err)")
+            return PowerResult(ok = false, displayPower = on, reason = "shell_unavailable: $err")
+        }
+
+        if (!ensureJarPresent(shell)) {
+            safeLogW("DisplayPowerManager setDisplayPower: $TARGET_JAR missing and could not be deployed")
+            return PowerResult(
+                ok = false,
+                displayPower = on,
+                reason = "display_power_jar_missing: $TARGET_JAR tidak tersedia atau gagal di-deploy"
+            )
+        }
+
+        if (on) {
+            shell.exec("rm -f $LOCK_FILE", 2_000L)
+            shell.exec("pkill -f com.gososmed.agent.headless.DisplayPower", 2_000L)
+            val res = shell.exec(
+                "app_process -Djava.class.path=$TARGET_JAR / com.gososmed.agent.headless.DisplayPower on",
+                5_000L
+            )
+            val ok = res.ok && res.failure == null && res.stdout.contains("SUCCESS:")
+            safeLogI("DisplayPowerManager setDisplayPower(on=true) => ok=$ok out=${res.stdout.trim()}")
+            if (ok) return PowerResult(ok = true, displayPower = true)
+            val reason = PrivilegedShell.formatFailureReason(res)
+                ?: res.stdout.trim().take(240).ifEmpty { "missing_success_marker" }
+            return PowerResult(ok = false, displayPower = true, reason = "app_process_failed: $reason")
+        } else {
+            shell.exec("rm -f $LOCK_FILE $LOG_FILE", 2_000L)
+            shell.exec("pkill -f com.gososmed.agent.headless.DisplayPower", 2_000L)
+            sleepMs(100L)
+            val res = shell.exec(
+                "setsid sh -c \"app_process -Djava.class.path=$TARGET_JAR / com.gososmed.agent.headless.DisplayPower off </dev/null >$LOG_FILE 2>&1 &\"",
+                5_000L,
+            )
+            sleepMs(300L)
+            val logCheck = shell.exec("cat $LOG_FILE 2>/dev/null", 2_000L)
+            val verified = res.ok && res.failure == null && logCheck.stdout.contains("SUCCESS:")
+            safeLogI("DisplayPowerManager setDisplayPower(on=false) => verified=$verified log=${logCheck.stdout.trim().take(180)}")
+            if (verified) return PowerResult(ok = true, displayPower = false)
+            val reason = PrivilegedShell.formatFailureReason(res)
+                ?: logCheck.stdout.trim().take(240).ifEmpty { "missing_success_marker" }
+            return PowerResult(ok = false, displayPower = false, reason = "app_process_failed: $reason")
+        }
+    }
+
+    fun setDisplayPowerBlocking(
+        on: Boolean,
+        timeoutMs: Long = DEFAULT_BLOCKING_TIMEOUT_MS
+    ): PowerResult {
+        val boundedMs = timeoutMs.coerceIn(500L, 15_000L)
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<PowerResult?>(null)
         Thread({
             try {
-                var shell = PrivilegedShellHolder.get()
-                var attempts = 0
-                while (!shell.status().available && attempts < 6) {
-                    Thread.sleep(250L)
-                    shell = PrivilegedShellHolder.get()
-                    attempts++
-                }
-
-                if (!shell.status().available) {
-                    Log.w(TAG, "DisplayPowerManager setDisplayPower: shell not available (paired=${shell.status().paired})")
-                    onComplete?.invoke(false)
-                    return@Thread
-                }
-
-                if (!ensureJarPresentOnDevice(shell)) {
-                    Log.w(TAG, "DisplayPowerManager setDisplayPower: $TARGET_JAR missing and could not be deployed")
-                    onComplete?.invoke(false)
-                    return@Thread
-                }
-
-                if (on) {
-                    shell.exec("rm -f $LOCK_FILE", 2_000L)
-                    shell.exec("pkill -f com.gososmed.agent.headless.DisplayPower", 2_000L)
-                    val res = shell.exec("app_process -Djava.class.path=$TARGET_JAR / com.gososmed.agent.headless.DisplayPower on", 5_000L)
-                    val ok = res.ok && res.stdout.contains("SUCCESS:")
-                    Log.i(TAG, "DisplayPowerManager setDisplayPower(on=true) => ok=$ok out=${res.stdout.trim()}")
-                    onComplete?.invoke(ok)
-                } else {
-                    shell.exec("rm -f $LOCK_FILE $LOG_FILE", 2_000L)
-                    shell.exec("pkill -f com.gososmed.agent.headless.DisplayPower", 2_000L)
-                    Thread.sleep(100L)
-                    val res = shell.exec(
-                        "setsid sh -c \"app_process -Djava.class.path=$TARGET_JAR / com.gososmed.agent.headless.DisplayPower off </dev/null >$LOG_FILE 2>&1 &\"",
-                        5_000L,
-                    )
-                    Thread.sleep(300L)
-                    val logCheck = shell.exec("cat $LOG_FILE 2>/dev/null", 2_000L)
-                    val verified = res.ok && logCheck.stdout.contains("SUCCESS:")
-                    Log.i(TAG, "DisplayPowerManager setDisplayPower(on=false) => verified=$verified log=${logCheck.stdout.trim().take(180)}")
-                    onComplete?.invoke(verified)
-                }
+                resultRef.set(executeDisplayPower(on, PrivilegedShellHolder.get()))
             } catch (t: Throwable) {
-                Log.w(TAG, "DisplayPowerManager setDisplayPower error: ${t.message}")
-                onComplete?.invoke(false)
+                safeLogW("DisplayPowerManager setDisplayPowerBlocking error: ${t.message}")
+                resultRef.set(PowerResult(ok = false, displayPower = on, reason = "display_power_error: ${t.message ?: t.javaClass.simpleName}"))
+            } finally {
+                latch.countDown()
             }
+        }, "gososmed-dp-exec").start()
+
+        val completed = try {
+            latch.await(boundedMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        return if (completed) {
+            resultRef.get() ?: PowerResult(ok = false, displayPower = on, reason = "display_power_no_result")
+        } else {
+            PowerResult(ok = false, displayPower = on, reason = "display_power_timeout: melewati ${boundedMs}ms")
+        }
+    }
+
+    fun setDisplayPower(on: Boolean, onComplete: ((Boolean) -> Unit)? = null) {
+        Thread({
+            val res = try {
+                executeDisplayPower(on, PrivilegedShellHolder.get())
+            } catch (t: Throwable) {
+                safeLogW("DisplayPowerManager setDisplayPower error: ${t.message}")
+                PowerResult(ok = false, displayPower = on, reason = t.message)
+            }
+            onComplete?.invoke(res.ok)
         }, "gososmed-dp-exec").start()
     }
 }

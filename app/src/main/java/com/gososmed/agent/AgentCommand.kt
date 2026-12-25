@@ -2,11 +2,14 @@ package com.gososmed.agent
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import com.gososmed.agent.privileged.AdbPairingController
+import com.gososmed.agent.privileged.PrivilegedShell
 import com.gososmed.agent.privileged.PrivilegedShellHolder
+import com.gososmed.agent.privileged.ShellResult
 import com.gososmed.agent.stream.ImageConfigException
 import com.gososmed.agent.stream.ImageConfigNormalizer
 import org.json.JSONArray
@@ -176,6 +179,112 @@ object AgentCommand {
         CMD_CHECK_SECURITY_CHALLENGE, CMD_NODE_INSPECTOR
     )
 
+    enum class PackageScope { LAUNCHER, ALL, THIRD_PARTY, SYSTEM }
+
+    internal fun parsePackageScope(req: JSONObject): PackageScope {
+        val scope = req.optString("scope", "").trim().lowercase()
+        when (scope) {
+            "third_party", "3p", "user", "-3" -> return PackageScope.THIRD_PARTY
+            "system", "sys", "-s" -> return PackageScope.SYSTEM
+            "all" -> return PackageScope.ALL
+            "launcher" -> return PackageScope.LAUNCHER
+        }
+        if (req.has("third_party") && req.optBoolean("third_party", false)) {
+            return PackageScope.THIRD_PARTY
+        }
+        val flags = req.optString("flags", "").trim()
+        if (flags.isNotEmpty()) {
+            val tokens = flags.split(Regex("\\s+"))
+            if ("-3" in tokens) return PackageScope.THIRD_PARTY
+            if ("-s" in tokens) return PackageScope.SYSTEM
+        }
+        return PackageScope.LAUNCHER
+    }
+
+    internal fun filterPackages(
+        apps: List<Pair<String, Boolean>>,
+        scope: PackageScope
+    ): List<String> = apps.filter { (_, isSystem) ->
+        when (scope) {
+            PackageScope.LAUNCHER, PackageScope.ALL -> true
+            PackageScope.THIRD_PARTY -> !isSystem
+            PackageScope.SYSTEM -> isSystem
+        }
+    }.map { it.first }.distinct().sorted()
+
+    internal fun listPackagesForContext(ctx: Context, scope: PackageScope): List<String> {
+        val pm = ctx.packageManager
+        return if (scope == PackageScope.LAUNCHER) {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(intent, 0)
+                .map { it.activityInfo.packageName }
+                .distinct()
+                .sorted()
+        } else {
+            val apps = pm.getInstalledApplications(0).map { app ->
+                app.packageName to ((app.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
+            }
+            filterPackages(apps, scope)
+        }
+    }
+
+    internal fun buildShellResultJson(res: ShellResult): JSONObject = JSONObject().apply {
+        put("ok", res.ok)
+        put("exit_code", res.exitCode)
+        put("stdout", res.stdout)
+        put("stderr", res.stderr)
+        put("transport", AgentAccessibilityService.TRANSPORT_SHELL)
+        val reason = PrivilegedShell.formatFailureReason(res)
+        if (reason != null) put("reason", reason)
+    }
+
+    internal data class ReplaceTextOutcome(
+        val replaced: Boolean,
+        val submitted: Boolean,
+        val keyboardDismissed: Boolean,
+        val submitError: String? = null
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("replaced", replaced)
+            put("submitted", submitted)
+            put("keyboard_dismissed", keyboardDismissed)
+            if (submitError != null) put("submit_error", submitError)
+        }
+    }
+
+    internal fun performReplaceText(
+        text: String,
+        submit: Boolean,
+        setTextFn: (String) -> Boolean,
+        shell: PrivilegedShell
+    ): ReplaceTextOutcome {
+        val replaced = setTextFn(text)
+        if (!replaced) {
+            return ReplaceTextOutcome(replaced = false, submitted = false, keyboardDismissed = false)
+        }
+        if (!submit) {
+            // Do not send blind keyevent 4 (BACK): it can dismiss forms or trigger discard dialogs.
+            return ReplaceTextOutcome(replaced = true, submitted = false, keyboardDismissed = false)
+        }
+        val status = shell.status()
+        if (!status.available) {
+            return ReplaceTextOutcome(
+                replaced = true,
+                submitted = false,
+                keyboardDismissed = false,
+                submitError = status.error.ifEmpty { "adb_unavailable" }
+            )
+        }
+        val res = shell.exec("input keyevent 66", 1000L)
+        val submitted = res.ok && res.failure == null
+        return ReplaceTextOutcome(
+            replaced = true,
+            submitted = submitted,
+            keyboardDismissed = false,
+            submitError = if (submitted) null else PrivilegedShell.formatFailureReason(res)
+        )
+    }
+
     internal fun buildPasteResult(ok: Boolean): JSONObject = JSONObject().apply {
         put("ok", ok)
         put("action_performed", ok)
@@ -287,10 +396,20 @@ object AgentCommand {
      * Dispatches Protocol V2 commands and returns execution result with optional binary payload.
      */
     suspend fun executeV2WithBinary(req: JSONObject): V2ExecutionResult {
+        val startMs = System.currentTimeMillis()
         var observePayload: ObserveBinaryPayload? = null
         val respJson = executeV2Internal(req) { payload ->
             observePayload = payload
         }
+        val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        val cmd = req.optString("cmd", req.optString("type", "unknown"))
+        val ok = respJson.optBoolean("ok", false)
+        val detail = if (ok) {
+            null
+        } else {
+            respJson.optString("reason_code", "").ifBlank { null }
+        }
+        AgentLog.add("v2:$cmd", ok, latencyMs, detail)
         return V2ExecutionResult(respJson, observePayload)
     }
 
@@ -1037,13 +1156,26 @@ object AgentCommand {
                 }
                 ProtocolV2.Commands.SET_DISPLAY_POWER -> {
                     val on = args.optBoolean("on", false)
-                    com.gososmed.agent.headless.DisplayPowerManager.setDisplayPower(on)
+                    val timeoutMs = 5_000L.coerceAtMost(v2Req.deadlineMs)
+                    val dpRes = com.gososmed.agent.headless.DisplayPowerManager.setDisplayPowerBlocking(on, timeoutMs)
                     val timing = ProtocolV2.Timing.create(startTime)
-                    ProtocolV2.Response.success(
-                        requestId = requestId,
-                        result = JSONObject().put("display_power", on),
-                        timing = timing
-                    ).toJson()
+                    if (dpRes.ok) {
+                        ProtocolV2.Response.success(
+                            requestId = requestId,
+                            result = JSONObject().put("display_power", on),
+                            timing = timing
+                        ).toJson()
+                    } else {
+                        ProtocolV2.Response.error(
+                            requestId = requestId,
+                            reasonCode = ProtocolV2.ReasonCodes.ACTION_REJECTED,
+                            result = JSONObject().apply {
+                                put("display_power", on)
+                                put("error", dpRes.reason ?: "display_power_failed")
+                            },
+                            timing = timing
+                        ).toJson()
+                    }
                 }
 
                 else -> {
@@ -1099,17 +1231,7 @@ object AgentCommand {
                 } else {
                     val timeout = req.optLong("timeoutMs", 15_000L).coerceIn(1_000L, 60_000L)
                     val res = PrivilegedShellHolder.get().exec(command, timeout)
-                    resp.put("ok", true).put(
-                        "result",
-                        JSONObject().apply {
-                            put("ok", res.ok)
-                            put("exit_code", res.exitCode)
-                            put("stdout", res.stdout)
-                            put("stderr", res.stderr)
-                            put("transport", AgentAccessibilityService.TRANSPORT_SHELL)
-                            if (res.failure != null) put("reason", res.failure)
-                        }
-                    )
+                    resp.put("ok", true).put("result", buildShellResultJson(res))
                 }
             }
             CMD_ADB_PAIR -> {
@@ -1167,16 +1289,12 @@ object AgentCommand {
                 }
             }
             CMD_LIST_PACKAGES -> {
-                // v0.9.10 (audit ANR): dipindah ke SERVICE_FREE karena hanya
-                // memanggil PackageManager.queryIntentActivities — tidak butuh
-                // AccessibilityService. Memakai appContext dari AgentApp.
                 val ctx = appContext()
                 if (ctx == null) {
                     resp.put("ok", false).put("error", "application context not available")
                 } else {
-                    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                    val apps = ctx.packageManager.queryIntentActivities(intent, 0)
-                    val packages = apps.map { it.activityInfo.packageName }.distinct().sorted()
+                    val scope = parsePackageScope(req)
+                    val packages = listPackagesForContext(ctx, scope)
                     resp.put("ok", true).put("result", JSONObject().put("packages", JSONArray(packages)))
                 }
             }
@@ -1313,15 +1431,20 @@ object AgentCommand {
                 val on = req.optBoolean("on", false)
                 val shell = PrivilegedShellHolder.get()
                 val st = shell.status()
-                com.gososmed.agent.headless.DisplayPowerManager.setDisplayPower(on)
-                resp.put("ok", true).put("result", JSONObject().apply {
+                val dpRes = com.gososmed.agent.headless.DisplayPowerManager.setDisplayPowerBlocking(on, 5_000L)
+                resp.put("ok", dpRes.ok)
+                if (!dpRes.ok) {
+                    resp.put("error", dpRes.reason ?: "display_power_failed")
+                }
+                resp.put("result", JSONObject().apply {
                     put("display_power", on)
-                    put("status", if (on) "powered_on" else "powered_off")
+                    put("status", if (dpRes.ok) (if (on) "powered_on" else "powered_off") else "failed")
                     put("shell_available", st.available)
                     put("shell_connected", st.connected)
                     put("shell_paired", st.paired)
                     put("shell_uid", st.uid)
                     put("shell_error", st.error)
+                    if (!dpRes.ok && dpRes.reason != null) put("reason", dpRes.reason)
                 })
             }
             CMD_RESTART_SYSTEM_UI -> {
@@ -1469,9 +1592,19 @@ object AgentCommand {
                 if (text.isEmpty()) {
                     resp.put("ok", false).put("error", "tapByText requires text")
                 } else {
-                    val ok = svc.tapByText(text)
+                    val b = svc.tapByTextBounds(text)
+                    val ok = b != null
                     resp.put("ok", ok)
-                    resp.put("result", JSONObject().put("ok", ok))
+                    resp.put("result", JSONObject().apply {
+                        put("ok", ok)
+                        if (b != null) {
+                            put("bounds", JSONArray(listOf(b.left, b.top, b.right, b.bottom)))
+                            put("center", JSONObject().apply {
+                                put("x", b.centerX())
+                                put("y", b.centerY())
+                            })
+                        }
+                    })
                     if (!ok) {
                         resp.put("error", "Elemen teks '$text' tidak ditemukan di layar aktif")
                     }
@@ -1564,7 +1697,8 @@ object AgentCommand {
                 resp.put("ok", true).put("result", JSONObject().put("installed", svc.hasPackage(pkg)))
             }
             CMD_LIST_PACKAGES -> {
-                resp.put("ok", true).put("result", JSONObject().put("packages", svc.listPackages()))
+                val scope = parsePackageScope(req)
+                resp.put("ok", true).put("result", JSONObject().put("packages", JSONArray(svc.listPackages(scope))))
             }
             CMD_CAPABILITIES -> {
                 // v0.7.1: kapabilitas dibaca dari sistem, dipakai backend untuk
@@ -1617,18 +1751,27 @@ object AgentCommand {
                 val timeout = req.optLong("timeout_ms", 4000L)
 
                 val start = System.currentTimeMillis()
-                val (found, rect) = svc.waitForNode(text, desc, resId, timeout)
+                val match = svc.waitForNodeDetailed(text, desc, resId, timeout)
                 val elapsed = System.currentTimeMillis() - start
 
                 resp.put("ok", true)
                 resp.put("result", JSONObject().apply {
-                    put("found", found)
+                    put("found", match != null)
                     put("elapsed_ms", elapsed)
-                    if (rect != null) {
+                    put("current_package", svc.currentPackage())
+                    if (match != null) {
+                        val rect = match.bounds
                         put("bounds", JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom)))
                         put("center", JSONObject().apply {
                             put("x", rect.centerX())
                             put("y", rect.centerY())
+                        })
+                        put("node", JSONObject().apply {
+                            put("text", match.text)
+                            put("content_desc", match.contentDesc)
+                            put("resource_id", match.resourceId)
+                            put("class_name", match.className)
+                            put("node_id", match.nodeId)
                         })
                     }
                 })
@@ -1636,28 +1779,17 @@ object AgentCommand {
             CMD_REPLACE_TEXT -> {
                 val text = req.optString("text", "")
                 val submit = req.optBoolean("submit", false)
-                val ok = svc.setText(text)
-                if (ok) {
-                    val shell = PrivilegedShellHolder.get()
-                    if (submit) {
-                        if (shell.status().connected) {
-                            shell.exec("input keyevent 66", 1000L)
-                        }
-                    } else {
-                        if (shell.status().connected) {
-                            shell.exec("input keyevent 4", 1000L)
-                        }
-                    }
-                }
-                resp.put("ok", ok)
-                if (!ok) {
+                val outcome = performReplaceText(
+                    text = text,
+                    submit = submit,
+                    setTextFn = { svc.setText(it) },
+                    shell = PrivilegedShellHolder.get()
+                )
+                resp.put("ok", outcome.replaced)
+                if (!outcome.replaced) {
                     resp.put("error", "setText failed: no editable node found")
                 }
-                resp.put("result", JSONObject().apply {
-                    put("replaced", ok)
-                    put("submitted", ok && submit)
-                    put("keyboard_dismissed", ok && !submit)
-                })
+                resp.put("result", outcome.toJson())
             }
             CMD_ANNOTATED_SCREENSHOT -> {
                 try {
@@ -1682,24 +1814,27 @@ object AgentCommand {
                             val width = bmp.width
                             val height = bmp.height
                             val roots = svc.getAllInteractiveRoots()
-                            val dm = svc.resources.displayMetrics
-                            val (base64, elements) = AnnotatedScreenshotHelper.annotateRoots(
+                            val (realW, realH) = PhysicalDisplayMetrics.getRealSize(svc)
+                            val annotation = AnnotatedScreenshotHelper.annotateRootsWithMeta(
                                 bitmap = bmp,
                                 rootNodes = roots,
                                 scale = scale,
                                 quality = quality,
                                 roi = roi,
-                                displayWidth = dm.widthPixels,
-                                displayHeight = dm.heightPixels
+                                displayWidth = realW,
+                                displayHeight = realH
                             )
                             resp.put("ok", true)
                             resp.put("result", JSONObject().apply {
-                                put("image_base64", base64)
-                                put("elements", elements)
+                                put("image_base64", annotation.imageBase64)
+                                put("elements", annotation.elements)
                                 put("width", roi?.width() ?: width)
                                 put("height", roi?.height() ?: height)
                                 put("scale", scale)
                                 put("quality", quality)
+                                if (annotation.systemNavTop > 0) {
+                                    put("system_nav_top", annotation.systemNavTop)
+                                }
                                 if (roi != null) {
                                     put("roi", JSONArray(listOf(roi.left, roi.top, roi.right, roi.bottom)))
                                 }

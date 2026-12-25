@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 69 = 1.2.23 (STABLE) — Thermal/power leases, honest diagnostics & RAM telemetry, startup GitHub update sync, Option C TWA bridge, Protocol v2, and MediaStager hardening.
-        versionCode = 69
-        versionName = "1.2.23"
+        // versionCode 71 = 1.2.24-dev.2 (DEV) — Step 3 required for full autonomous mode, dynamic OEM Developer Options guide, and per-app Anti-Detection menu with optional A11y ADB watcher.
+        versionCode = 71
+        versionName = "1.2.24-dev.2"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.

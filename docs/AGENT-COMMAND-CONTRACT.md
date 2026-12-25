@@ -21,6 +21,7 @@ Sejak `v0.9.0`, Shizuku **dihapus total** dan digantikan transport ADB lokal ter
 
 - `transport == "shell_adb"` → perintah **deterministik** (setara `adb shell` UID 2000).
 - `transport == "accessibility"` → perintah **best-effort**, tunduk pada kebijakan Background Activity Launch (BAL) dan pembatasan OEM (MIUI/HyperOS). `am force-stop` penuh tidak tersedia di tingkat ini.
+- **Cleartext Loopback (CloudPhone / Redroid `adb reverse`):** `network_security_config.xml` tetap memblokir trafik cleartext ke domain publik (`base-config cleartextTrafficPermitted="false"`), dan hanya mengizinkan `cleartextTrafficPermitted="true"` untuk `127.0.0.1` serta `localhost` (`includeSubdomains="false"`). `AgentWsClient` menyertakan `ConnectionSpec.CLEARTEXT` saat `BuildConfig.DEBUG` atau host target WS adalah `127.0.0.1`/`localhost`.
 
 ### Pemisahan Thread Eksekusi di APK
 
@@ -101,9 +102,9 @@ Response (APK → Server):
 | `health` | — | Snapshot kesehatan seluruh subsistem (`a11y`, `adb`, `ws`) |
 | `capabilities` | — | Lihat §5 |
 | `hasPackage` | `package` | `{ "installed": true \| false }` |
-| `listPackages` | — | `{ "packages": ["com.pkg..."] }` |
+| `listPackages` | `scope?` (`launcher`\|`all`\|`third_party`\|`system`), `third_party?`, `flags?` (`-3`\|`-s`) | `{ "packages": ["com.pkg..."] }` (default tanpa argumen = launcher apps; filter `-3`/`third_party`/`system`/`all` memakai `getInstalledApplications(0)` + `FLAG_SYSTEM` tanpa butuh ADB) |
 | `adbPair` | `host?`, `port?`, `code?` | `{ "ok", "paired", "adb_connected", "adb_port", "reason?" }` |
-| `shell` | `command`, `timeoutMs?` | `{ "ok", "exit_code", "stdout", "stderr", "transport", "reason?" }` |
+| `shell` | `command`, `timeoutMs?` | `{ "ok", "exit_code", "stdout", "stderr", "transport", "reason?" }` (saat `!ok && failure == null`, `reason` diisi `"exit_code_<code>: <stdout/stderr maks 240 karakter>"`) |
 | `stageMedia` | `url`, `filename?`, `sha256?`, `bytes?` | `{ "ok", "result": { "path", "uri", "bytes", "sha256" } }` |
 | `cleanupMedia` | — | Fail-closed: menghapus file staging berawalan `gosmed_*`, `gososmed_*`, `reel_*`, `staged_*`, `post_*` (termasuk `.trashed-*`/`.pending-*` & `DCIM/GoSosmed`); `ok: false` bila `remaining_count > 0`, selalu menyertakan `result` lengkap (`remaining_count`, `remaining_files`, `shell_available`, `shell_error`, `errors`). |
 | `scanMedia` / `addMedia` | `path`, `timeout_ms?` | `{ "ok", "path", "uri" }` |
@@ -111,7 +112,7 @@ Response (APK → Server):
 | `startLocalServer` | — | `{ "url": "http://<ip>:8765" }` |
 | `stopLocalServer` | — | `{ "ok": true }` |
 | `globalDim` | `enabled?`, `brightness?` | `{ "dimmed", "brightness", "applied_via_shell" }` |
-| `setDisplayPower` | `on` | `{ "display_power", "status", "shell_available", "shell_connected", "shell_paired", "shell_uid", "shell_error" }` |
+| `setDisplayPower` | `on` | `{ "display_power", "status", "shell_available", "shell_connected", "shell_paired", "shell_uid", "shell_error", "reason?" }` (menunggu hasil maks `5s`; mengembalikan `ok: false` + `status: "failed"` + `reason` bila shell mati, `display_power.jar` hilang, atau `app_process` gagal) |
 | `restartSystemUi` | — | `{ "restarted": true \| false }` |
 | `displaySize` | `reset?` \| `width`, `height` \| kosong | Mengubah/mereset atau membaca `{ "current", "physical", "is_overridden" }` |
 | `displayDensity` | `reset?` \| `density`/`dpi` \| kosong | Mengubah/mereset atau membaca `{ "current", "physical", "is_overridden" }` |
@@ -124,12 +125,12 @@ Response (APK → Server):
 | `startApp` | `package`, `activity?` | `{ "ok", "package", "foreground", "transport", "reason?" }` | Verifikasi foreground aktif; `shell_adb` atau `accessibility` |
 | `killApp` | `package` | `{ "ok", "mode", "force_stop", "transport" }` | `force_stop: true` hanya bila `shell_adb` tersedia |
 | `wake` | — | `{ "ok": true \| false }` | Best-effort menyalakan layar |
-| `annotatedScreenshot` | `scale?`, `quality?`, `roi?` | `{ "image_base64", "elements[]", "width", "height", "scale", "quality", "roi?" }` | **Rekomendasi utama** observasi AI (Set-of-Marks 1:1) |
-| `waitForNode` | `text?`, `content_desc?`, `resource_id?`, `timeout_ms?` | `{ "found", "elapsed_ms", "bounds?", "center?" }` | Polling in-memory cepat tanpa dump XML |
-| `clickAndWait` | `click_*`, `wait_*`, `timeout_ms?` | `{ "clicked", "settled", "elapsed_ms", "bounds?", "center?" }` | Compound action 1 round-trip |
+| `annotatedScreenshot` | `scale?`, `quality?`, `roi?` | `{ "image_base64", "elements[]", "width", "height", "scale", "quality", "system_nav_top?", "roi?" }` (`elements[]` berisi `id`, `package`, `class`, `resource_id`, `text`, `bounds`, `center`, `clickable`, `editable`, `focused`; label child non-interaktif dikolaps ke parent clickable tanpa teks langsung) | **Rekomendasi utama** observasi AI (Set-of-Marks 1:1) |
+| `waitForNode` | `text?`, `content_desc?`, `resource_id?`, `timeout_ms?` | `{ "found", "elapsed_ms", "current_package", "bounds?", "center?", "node?": { "text", "content_desc", "resource_id", "class_name", "node_id" } }` | Polling in-memory cepat tanpa dump XML; termasuk `CONCURRENT_READONLY_COMMANDS` |
+| `clickAndWait` | `click_*`, `wait_*`, `timeout_ms?` | `{ "clicked", "settled", "elapsed_ms", "bounds?", "center?" }` | Compound action 1 round-trip (`click_res_id` mencoba `ACTION_CLICK` + climbing parent clickable sebelum fallback koordinat) |
 | `nodeInspector` | `text?`, `content_desc?`, `resource_id?` | Atribut detail 1 node (`class`, `text`, `bounds`, `center`, flag) | Pengganti hemat token untuk `dump` |
 | `checkSecurityChallenge` | — | `{ "detected", "challenge_type", "human_intervention_required" }` | Guard fail-closed CAPTCHA / Puzzle / 2FA / Checkpoint |
-| `replaceText` | `text`, `submit?` | `{ "replaced", "submitted", "keyboard_dismissed" }` | Mengisi field fokus lalu submit (`ENTER`) atau tutup keyboard |
+| `replaceText` | `text`, `submit?` | `{ "replaced", "submitted", "keyboard_dismissed", "submit_error?" }` | Tidak lagi mengirim `input keyevent 4` buta saat `submit=false`; `submitted` mencerminkan hasil nyata `input keyevent 66` dan `keyboard_dismissed` selalu jujur (`false`) |
 | `back` / `home` / `recents` / `notify` | — | `{ "ok": true \| false }` | `GLOBAL_ACTION_*` Android |
 | `volume_up` / `volume_down` / `power` / `rotate` | — | `{ "ok": true \| false }` | Kontrol tombol/orientasi via `RemoteControlManager` |
 | `swipe` | `x1`/`fromX`, `y1`/`fromY`, `x2`/`toX`, `y2`/`toY`, `duration?` | `{ "ok": true \| false }` | `A→S` (ADB `input swipe` atau `dispatchGesture`) |
@@ -141,7 +142,7 @@ Response (APK → Server):
 | `dump` *(Legacy)* | — | `{ "xml", "package" }` | **Deprecated** untuk alur AI baru; pertahankan hanya untuk kompatibilitas mundur |
 | `dumpWindows` *(Legacy)* | — | `{ "windows[]", "activePackage" }` | **Deprecated**; gunakan `observe` (v2) |
 | `screenshot` *(Legacy)* | `scale?`, `format?`, `quality?` | `{ "format", "data" }` | **Deprecated**; gunakan `annotatedScreenshot` atau `observe` |
-| `tap` / `tapByText` / `tapFirstClickable` / `setText` *(Legacy)* | Koordinat / `text` | `{ "ok": true \| false, "bounds?" }` | **Deprecated** untuk kartu baru; gunakan `resolve` + `actNode`/`actAndVerify` (v2) |
+| `tap` / `tapByText` / `tapFirstClickable` / `setText` *(Legacy)* | Koordinat / `text` | `{ "ok": true \| false, "bounds?", "center?" }` (`tapByText` mencocokkan `text`, `content_desc`, dan `viewIdResourceName`, clamp di atas nav bar, dan mengembalikan `bounds` + `center`) | **Deprecated** untuk kartu baru; gunakan `resolve` + `actNode`/`actAndVerify` (v2) |
 
 ### 3.4 Batas Keamanan `shell` (`PrivilegedShell`)
 
@@ -226,7 +227,7 @@ Hasil command `capabilities` (dan `capabilitiesSnapshot` ketika Aksesibilitas be
 }
 ```
 
-- `adb_uid`: `2000` = hak `shell` (normal), `0` = root, `-1` = belum terhubung.
+- `adb_uid`: `2000` = hak `shell` (normal), `0` = root, `-1` = belum terhubung atau hasil `probeUid()` gagal parse/exception (tidak lagi fallback diam-diam ke `2000`).
 - `a11y_enabled` vs `a11y_ready`: `a11y_enabled` menandakan layanan aktif di konfigurasi OS; `a11y_ready` menandakan instance service terikat dan siap membaca window saat ini.
 - Disarankan TTL cache singkat (maks 60 detik) di sisi pemanggil karena sesi Wireless ADB mati saat perangkat reboot.
 
@@ -341,6 +342,18 @@ Response gagal (`ok: false`):
    - Hanya satu aksi mutasi (`actNode` / `actAndVerify`) aktif per perangkat pada satu waktu; permintaan konkuren ditolak dengan `device_busy`.
    - Permintaan dengan `is_submit: true` dan `operation_id` / `idempotency_key` dicatat selama TTL 10 menit; replay ditolak dengan `submit_barrier`.
 
+### 6.5 Catatan Sinkronisasi Dual-Repo Protocol v2 (`Go` ↔ `APK`)
+
+Kontrak kawat Protocol v2 pada kode APK belum diubah sepihak pada `v1.2.24-dev.1`. Sebelum mengunci perubahan v2 lintas repo (`gososmed-dev/internal/agenthub` dan `gososmed-mobile-agent`), koordinasikan tabel kompatibilitas dua arah berikut:
+
+| Area Schema | Field Sisi Go (`agenthub`) | Field Sisi APK Saat Ini | Strategi Transisi Kompatibel Dua Arah |
+|---|---|---|---|
+| `observe` args | `include_screenshot` (bool) & `screenshot{}` (objek nested) | `include_image` (bool), alias `screenshot` (bool), plus field datar `image_format`/`format`, `image_quality`/`quality`, `image_scale`/`scale`, `max_width` | Terima kedua alias (`include_screenshot` dan `include_image`, objek `screenshot{}` dan field datar) lalu tolak jika nilainya saling bertentangan |
+| `SelectorQuery` / `TargetSelector` | `view_id`, `content_desc` | `resource_id`, `content_description` | Parse kedua pasangan alias saat transisi (`resource_id` \| `view_id`, `content_description` \| `content_desc`) dengan aturan konflik eksplisit |
+| `actNode` / `actAndVerify` args | `target`, `action_type` (string), `postcondition` | `selector`, `action` (int `AccessibilityNodeInfo.ACTION_*`), `postcondition` | Petakan `target` ↔ `selector`, dukung `action_type` string maupun `action` int kanonik, dan selaraskan skema `postcondition` sebelum menghapus alias lama |
+
+Selama masa transisi, kedua sisi wajib menerima alias Go maupun APK agar rollout antara backend dan perangkat pengguna tidak memutus sesi aktif.
+
 ---
 
 ## 7. Protokol Frame Biner (Two-Message JPEG) & Remote Control Lokal
@@ -349,6 +362,6 @@ Response gagal (`ok: false`):
    - **Format:** `jpeg` (standar `max_width = 480`, `quality = 75`, rentang `30..95`) atau `png`. Format `webp` ditolak eksplisit.
    - **Pesan 1 (Text JSON `frame_meta`):** berisi `type: "frame_meta"`, `session_id`, `binary_message_id`, `frame_seq`, `format`, `width`, `height`, `source_width`, `source_height`, `source_scale`, `quality`, `byte_length`, `timestamp_ms`.
    - **Pesan 2 (Binary Frame):** byte mentah JPEG/PNG murni tanpa header magic byte tambahan.
-   - **Flow control:** `ack_frame` dengan batas 1-in-flight (`FrameFlow`, timeout auto-unblock 2000 ms, kebijakan *drop-newest*).
+   - **Flow control:** `ack_frame` dengan batas 1-in-flight (`FrameFlow`, timeout auto-unblock 2000 ms, kebijakan *drop-newest*). Korelasi mencocokkan `binary_message_id` lebih dulu (mismatch eksplisit ditolak), lalu `id`, dan fallback `frame_seq` bila `binary_message_id` kosong (berlaku untuk `LiveFrameSession` maupun `debugFrameQueue`).
 2. **Protokol Remote Control Lokal (`LocalWebServer`, port `8765`/`8766`)**:
    - Melayani web viewer (`tools/browser-viewer/` & `assets/html/`) di LAN Wi-Fi dengan proteksi PIN 6-digit, cookie 192-bit `HttpOnly`, validasi `Origin`, thread pool terbatas, dan *path confinement* penyimpanan publik (detail di [SECURITY.md](SECURITY.md)).

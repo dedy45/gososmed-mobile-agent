@@ -13,10 +13,10 @@
 |---|---|---|
 | 1. Layanan Aksesibilitas | **Wajib** | Tidak |
 | 2. Izin "tampil di atas aplikasi lain" | **Wajib** | Tidak |
-| 3. Otomasi lanjutan (ADB) | Opsional | **Ya** |
+| 3. Otomasi lanjutan (ADB) | **Wajib** (mode otonom penuh) | **Ya** |
 
-Langkah 1 dan 2 sudah cukup untuk mulai. Langkah 3 hanya menambah kestabilan
-pada aplikasi yang sulit dibuka otomatis (terutama TikTok).
+Ketiga langkah wajib untuk mode otonom penuh (`am start` bebas BAL, `am force-stop`,
+`input tap/swipe`, `DisplayPower`, dan Anti-Deteksi Per-App).
 
 ---
 
@@ -70,12 +70,12 @@ aplikasi — tanpa pesan error apa pun.
 > Tanpa ketiga ini, MIUI akan mematikan aplikasi saat layar mati dan otomasi
 > berhenti tanpa pemberitahuan.
 
-Setelah langkah 1 dan 2, Anda **sudah bisa memakai aplikasi**. Lanjutkan ke
-langkah 3 hanya bila ada aplikasi yang gagal dibuka otomatis.
+Setelah langkah 1 dan 2, lanjutkan ke langkah 3 agar mode otonom penuh (ADB lokal)
+serta fitur Anti-Deteksi Per-App bisa berjalan.
 
 ---
 
-## Langkah 3 — Otomasi Lanjutan / ADB (OPSIONAL)
+## Langkah 3 — Otomasi Lanjutan / ADB (WAJIB)
 
 ### Kenapa ini ada
 
@@ -97,7 +97,13 @@ cara lain, dan ini bukan kekurangan aplikasi kita.
 
 ### Cara mengaktifkan Opsi Pengembang (sekali saja)
 
-Jika menu **Opsi Pengembang** belum muncul di Pengaturan HP Anda, aktifkan dengan mengetuk **Nomor Build** sebanyak 7 kali berturut-turut. Letak menu berbeda tergantung merek HP Anda:
+Android melarang aplikasi lain menyalakan `DEVELOPMENT_SETTINGS_ENABLED` secara
+diam-diam tanpa akses ADB/root yang sudah aktif. Pada kartu **Langkah 3**, ketuk
+tombol **Aktifkan Developer (7–8×)** agar aplikasi memindai merek, model, versi
+Android, dan antarmuka HP Anda secara otomatis, menampilkan jalur menu yang tepat,
+lalu membuka **Tentang ponsel** (`ACTION_DEVICE_INFO_SETTINGS`).
+
+Ringkasan jalur umum bila Anda membuka manual (ketuk 7× cepat, sebagian perangkat meminta 8× bila ketukan pertama terlewat):
 
 * **Xiaomi / Redmi / POCO (MIUI / HyperOS):**
   1. Buka **Setelan > Tentang telepon** (About phone).

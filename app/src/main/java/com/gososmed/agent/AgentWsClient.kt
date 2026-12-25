@@ -25,6 +25,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -91,6 +92,7 @@ class AgentWsClient(
             AgentCommand.CMD_DUMP_WINDOWS,
             AgentCommand.CMD_SCREENSHOT,
             AgentCommand.CMD_ANNOTATED_SCREENSHOT,
+            AgentCommand.CMD_WAIT_FOR_NODE,
             AgentCommand.CMD_HAS_PACKAGE,
             AgentCommand.CMD_LIST_PACKAGES
         )
@@ -118,6 +120,43 @@ class AgentWsClient(
             return cmdName !in CONCURRENT_READONLY_COMMANDS &&
                 cmdName !in CONCURRENT_NON_UI_COMMANDS &&
                 cmdName !in V2_NON_MUTATING_COMMANDS
+        }
+
+        internal fun isLoopbackWsUrl(url: String): Boolean {
+            val host = try {
+                URI(url.trim()).host?.lowercase()?.trim()
+            } catch (_: Exception) {
+                null
+            } ?: return false
+            return host == "127.0.0.1" || host == "localhost"
+        }
+
+        internal fun connectionSpecsForUrl(url: String, isDebugBuild: Boolean): List<ConnectionSpec> =
+            if (isDebugBuild || isLoopbackWsUrl(url)) {
+                listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.RESTRICTED_TLS, ConnectionSpec.CLEARTEXT)
+            } else {
+                listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.RESTRICTED_TLS)
+            }
+
+        internal fun dispatchFrameAck(
+            obj: JSONObject,
+            onAckId: (String) -> Boolean,
+            onAckSeq: (Long) -> Boolean
+        ): Boolean {
+            val explicitBinId = obj.optString("binary_message_id", "").trim()
+            if (explicitBinId.isNotEmpty()) {
+                return onAckId(explicitBinId)
+            }
+            val fallbackId = obj.optString("id", "").trim()
+            if (fallbackId.isNotEmpty() && onAckId(fallbackId)) {
+                return true
+            }
+            val frameSeq = if (obj.has("frame_seq") && !obj.isNull("frame_seq")) {
+                obj.optLong("frame_seq", -1L).takeIf { it > 0L }
+            } else {
+                null
+            }
+            return if (frameSeq != null) onAckSeq(frameSeq) else false
         }
     }
 
@@ -175,13 +214,7 @@ class AgentWsClient(
     private val commandExecutionMutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
-        .connectionSpecs(
-            if (BuildConfig.DEBUG) {
-                listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.RESTRICTED_TLS, ConnectionSpec.CLEARTEXT)
-            } else {
-                listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.RESTRICTED_TLS)
-            }
-        )
+        .connectionSpecs(connectionSpecsForUrl(url, BuildConfig.DEBUG))
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS) // no read timeout on WS
         .pingInterval(PING_INTERVAL_MS, TimeUnit.MILLISECONDS) // M3: transport keepalive
@@ -361,11 +394,19 @@ class AgentWsClient(
                     }
                     // Server frame acknowledgment handling
                     if (obj.optString("type") == "ack_frame" || obj.optString("cmd") == "ack_frame") {
-                        val binId = obj.optString("binary_message_id", obj.optString("id", ""))
-                        if (binId.isNotEmpty()) {
-                            liveFrameSession.onAck(binId)
-                            AgentCommand.debugFrameQueue.acknowledge(binId)
-                        }
+                        dispatchFrameAck(
+                            obj = obj,
+                            onAckId = { id ->
+                                val liveAcked = liveFrameSession.onAck(id)
+                                val queueAcked = AgentCommand.debugFrameQueue.acknowledge(id)
+                                liveAcked || queueAcked
+                            },
+                            onAckSeq = { seq ->
+                                val liveAcked = liveFrameSession.onAck(binaryMessageId = null, frameSeq = seq)
+                                val queueAcked = AgentCommand.debugFrameQueue.acknowledgeBySeq(seq)
+                                liveAcked || queueAcked
+                            }
+                        )
                         return
                     }
                     connected = true
@@ -577,6 +618,7 @@ class AgentWsClient(
         // (server bandingkan dengan GOSOSMED_AGENT_LATEST_VERSION).
         val shellStatus = com.gososmed.agent.privileged.PrivilegedShellHolder.get().status()
         val dm = context.resources.displayMetrics
+        val (realW, realH) = PhysicalDisplayMetrics.getRealSize(context)
         val hello = JSONObject()
             .put("type", "register")
             .put("id", id)
@@ -592,7 +634,7 @@ class AgentWsClient(
                 .put("model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
                 .put("android_ver", Build.VERSION.RELEASE ?: "")
                 .put("sdk_int", Build.VERSION.SDK_INT)
-                .put("screen", "${dm.widthPixels}x${dm.heightPixels}")
+                .put("screen", "${realW}x${realH}")
                 .put("density", "${dm.density}x")
                 .put("agent_version", BuildConfig.VERSION_NAME)
                 .put("installed_platforms", installedSocialPlatforms()))

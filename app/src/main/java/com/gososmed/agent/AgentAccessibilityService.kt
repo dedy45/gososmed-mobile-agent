@@ -57,11 +57,81 @@ class AgentAccessibilityService : AccessibilityService() {
          *  yang lebih panjang karena berjalan di thread IO (aman dari ANR). */
         private const val LAUNCH_VERIFY_TIMEOUT_MS = 4_000L
 
-        /** Batas tunggu bukti foreground untuk jalur shell (v0.9.10).
-         *  Jalur shell dijalankan di thread IO oleh AgentWsClient, sehingga
-         *  aman menggunakan timeout lebih panjang tanpa risiko ANR. Cold start
-         *  app berat (Facebook/TikTok) di HP kelas menengah bisa 5-7 detik. */
-        private const val SHELL_LAUNCH_VERIFY_TIMEOUT_MS = 15_000L
+        /** Batas tunggu bukti foreground untuk jalur shell (dibatasi anggaran total <25s). */
+        private const val SHELL_LAUNCH_VERIFY_TIMEOUT_MS = 7_000L
+        internal const val START_APP_SHELL_TOTAL_BUDGET_MS = 21_000L
+        internal const val START_APP_MIN_ATTEMPT_MS = 1_500L
+        internal const val START_APP_PER_ATTEMPT_EXEC_CAP_MS = 6_000L
+        internal const val START_APP_PER_ATTEMPT_VERIFY_CAP_MS = 5_000L
+
+        internal enum class GestureOutcome { COMPLETED, CANCELLED, REJECTED, TIMEOUT }
+
+        internal data class WaitForNodeMatch(
+            val bounds: Rect,
+            val text: String,
+            val contentDesc: String,
+            val resourceId: String,
+            val className: String,
+            val packageName: String,
+            val nodeId: String
+        )
+
+        internal fun computeStartAppAttemptBudgets(
+            deadlineMs: Long,
+            nowMs: Long,
+            remainingAttempts: Int
+        ): Pair<Long, Long>? {
+            val remaining = deadlineMs - nowMs
+            if (remaining < START_APP_MIN_ATTEMPT_MS || remainingAttempts <= 0) return null
+            val slice = (remaining / remainingAttempts).coerceAtLeast(START_APP_MIN_ATTEMPT_MS)
+            val execTimeout = slice.coerceIn(1_000L, START_APP_PER_ATTEMPT_EXEC_CAP_MS)
+            val verifyCap = ((remaining - execTimeout) / remainingAttempts).coerceAtLeast(0L)
+            val verifyTimeout = verifyCap.coerceAtMost(START_APP_PER_ATTEMPT_VERIFY_CAP_MS)
+            return execTimeout to verifyTimeout
+        }
+
+        internal fun awaitGestureOutcome(
+            durationMs: Long,
+            dispatch: (onComplete: () -> Unit, onCancel: () -> Unit) -> Boolean
+        ): GestureOutcome {
+            val latch = CountDownLatch(1)
+            val outcome = java.util.concurrent.atomic.AtomicReference(GestureOutcome.TIMEOUT)
+            val dispatched = dispatch(
+                {
+                    outcome.compareAndSet(GestureOutcome.TIMEOUT, GestureOutcome.COMPLETED)
+                    latch.countDown()
+                },
+                {
+                    outcome.compareAndSet(GestureOutcome.TIMEOUT, GestureOutcome.CANCELLED)
+                    latch.countDown()
+                }
+            )
+            if (!dispatched) return GestureOutcome.REJECTED
+            val waitMs = (durationMs + 500L).coerceAtLeast(600L)
+            return try {
+                if (latch.await(waitMs, TimeUnit.MILLISECONDS)) outcome.get() else GestureOutcome.TIMEOUT
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                GestureOutcome.CANCELLED
+            }
+        }
+
+        internal fun computeSafeTapPoint(
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int,
+            systemNavTop: Int,
+            isSystemUi: Boolean
+        ): Pair<Int, Int>? {
+            if (right <= left || bottom <= top) return null
+            val cx = (left + right) / 2
+            var cy = (top + bottom) / 2
+            if (!isSystemUi && systemNavTop > 0 && top < systemNavTop && cy >= systemNavTop) {
+                cy = (systemNavTop - 4).coerceAtLeast(top)
+            }
+            return cx to cy
+        }
 
         /** Jarak antar pemeriksaan foreground; murah karena lokal di HP. */
         private const val FOREGROUND_POLL_MS = 250L
@@ -119,6 +189,9 @@ class AgentAccessibilityService : AccessibilityService() {
          */
         @Volatile
         var userDisabled: Boolean = false
+
+        @Volatile
+        var hidingPausedByStealth: Boolean = false
 
         /**
          * Callback saat status koneksi layanan berubah (connected/unbound/destroyed).
@@ -557,6 +630,7 @@ class AgentAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         bound = true
+        hidingPausedByStealth = false
         Log.i(TAG, "AccessibilityService connected")
         try {
             val fgIntent = Intent(applicationContext, AgentForegroundService::class.java)
@@ -603,7 +677,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 ToastTracker.recordEvent(event)
                 return
             }
-            // Dynamic Anti-Detection Hiding (Bypass deteksi developer/accessibility saat membuka Jenius/banking)
+            // Dynamic Anti-Detection Hiding (per-app rules from DynamicHidingManager)
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 val windowPkg = event.packageName?.toString().orEmpty()
                 if (windowPkg.isNotEmpty()) {
@@ -650,13 +724,13 @@ class AgentAccessibilityService : AccessibilityService() {
         // pernah berhenti dan membuat tombol mati di Setelan terasa rusak.
         // Karena itu hanya dijalankan bila (a) ADB shell tersedia, dan
         // (b) penonaktifan bukan berasal dari pengguna (ditandai flag).
-        if (userDisabled) return super.onUnbind(intent)
+        if (userDisabled || hidingPausedByStealth) return super.onUnbind(intent)
         kotlin.concurrent.thread(name = "a11y-watchdog") {
             try {
                 Thread.sleep(800)
                 val shell = com.gososmed.agent.privileged.PrivilegedShellHolder.get()
                 if (!shell.status().available) return@thread
-                if (userDisabled) return@thread
+                if (userDisabled || hidingPausedByStealth) return@thread
                 val selfComponent = "com.gososmed.agent/com.gososmed.agent.AgentAccessibilityService"
                 val existing = shell.exec("settings get secure enabled_accessibility_services").stdout
                     .trim()
@@ -682,6 +756,7 @@ class AgentAccessibilityService : AccessibilityService() {
         bound = false
         instance = null
         mainHandler.removeCallbacks(burstReadRunnable)
+        clearScreenshotCache()
         screenshotExecutor.shutdownNow()
         notifyStateChanged()
         super.onDestroy()
@@ -885,17 +960,85 @@ class AgentAccessibilityService : AccessibilityService() {
      * Captures screenshot and returns raw bytes without base64 encoding (PLAN-DETERMINISTIC-ANDROID-PORTAL.md).
      * Returns RawScreenshotResult with detailed error codes if capture fails.
      */
-    fun captureScreenBitmap(mutable: Boolean = false): Pair<Bitmap?, String?> {
+    private val screenshotCacheLock = Any()
+    private var lastScreenshotBitmap: Bitmap? = null
+    private var lastScreenshotAtMs: Long = 0L
+
+    private fun clearScreenshotCache() {
+        synchronized(screenshotCacheLock) {
+            lastScreenshotBitmap?.let { if (!it.isRecycled) it.recycle() }
+            lastScreenshotBitmap = null
+            lastScreenshotAtMs = 0L
+        }
+    }
+
+    private fun copyCachedScreenshot(mutable: Boolean, nowMs: Long): Bitmap? {
+        synchronized(screenshotCacheLock) {
+            val cached = lastScreenshotBitmap ?: return null
+            if (cached.isRecycled || !ScreenshotCapturePolicy.isCacheFresh(lastScreenshotAtMs, nowMs)) {
+                if (!cached.isRecycled) cached.recycle()
+                lastScreenshotBitmap = null
+                lastScreenshotAtMs = 0L
+                return null
+            }
+            return try {
+                cached.copy(Bitmap.Config.ARGB_8888, mutable)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    private fun cacheScreenshot(bitmap: Bitmap, nowMs: Long) {
+        val copy = try {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        synchronized(screenshotCacheLock) {
+            lastScreenshotBitmap?.let { if (!it.isRecycled) it.recycle() }
+            lastScreenshotBitmap = copy
+            lastScreenshotAtMs = nowMs
+        }
+    }
+
+    private fun captureScreenBitmapViaShell(mutable: Boolean): Pair<Bitmap?, String?> {
+        val shell = PrivilegedShellHolder.get()
+        if (!shell.status().available) return null to "shell_unavailable"
+        val res = shell.exec(
+            ScreenshotCapturePolicy.SCREENCAP_COMMAND,
+            ScreenshotCapturePolicy.SCREENCAP_TIMEOUT_MS
+        )
+        if (!res.ok || res.failure != null) {
+            val detail = com.gososmed.agent.privileged.PrivilegedShell.formatFailureReason(res)
+                ?: "screencap_failed"
+            return null to "screencap fallback failed: $detail"
+        }
+        val pngBytes = ScreenshotCapturePolicy.decodeScreencapBase64(res.stdout)
+            ?: return null to "screencap fallback returned invalid PNG payload"
+        val decoded = android.graphics.BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
+            ?: return null to "screencap fallback failed to decode PNG"
+        if (!mutable || decoded.isMutable) return decoded to null
+        return try {
+            val copy = decoded.copy(Bitmap.Config.ARGB_8888, true)
+            if (copy != null) copy to null else null to "screencap fallback copy failed"
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    private fun captureScreenBitmapViaA11y(mutable: Boolean): Triple<Bitmap?, String?, Int?> {
         if (Build.VERSION.SDK_INT < 30) {
             val err = "takeScreenshot requires API 30+ (device API ${Build.VERSION.SDK_INT})"
             Log.e(TAG, "captureScreenBitmap failed: $err")
-            return null to err
+            return Triple(null, err, null)
         }
         val latch = CountDownLatch(1)
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         var hw: android.hardware.HardwareBuffer? = null
         var colorSpace: android.graphics.ColorSpace? = null
         var error: String? = null
+        var failedCode: Int? = null
 
         try {
             takeScreenshot(
@@ -914,6 +1057,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     }
 
                     override fun onFailure(errorCode: Int) {
+                        failedCode = errorCode
                         val codeName = when (errorCode) {
                             1 -> "ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR"
                             2 -> "ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS"
@@ -931,7 +1075,7 @@ class AgentAccessibilityService : AccessibilityService() {
         } catch (t: Throwable) {
             val err = "takeScreenshot rejected: ${t.javaClass.simpleName}: ${t.message}"
             Log.e(TAG, "captureScreenBitmap failed: $err")
-            return null to err
+            return Triple(null, err, null)
         }
 
         try {
@@ -941,7 +1085,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 try { hw?.close() } catch (_: Throwable) {}
                 val err = "screenshot latch await timed out after 4s"
                 Log.e(TAG, "captureScreenBitmap failed: $err")
-                return null to err
+                return Triple(null, err, null)
             }
         } catch (e: InterruptedException) {
             timedOut.set(true)
@@ -949,14 +1093,14 @@ class AgentAccessibilityService : AccessibilityService() {
             Thread.currentThread().interrupt()
             val err = "interrupted waiting for screenshot latch"
             Log.e(TAG, "captureScreenBitmap failed: $err")
-            return null to err
+            return Triple(null, err, null)
         }
 
         val buffer = hw
         if (buffer == null) {
             val err = error ?: "hardware buffer is null without error code"
             Log.e(TAG, "captureScreenBitmap failed: $err")
-            return null to err
+            return Triple(null, err, failedCode)
         }
 
         val bitmap = try {
@@ -967,7 +1111,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (bitmap == null) {
             val err = "failed to wrap hardware buffer"
             Log.e(TAG, "captureScreenBitmap failed: $err")
-            return null to err
+            return Triple(null, err, failedCode)
         }
 
         var soft: Bitmap? = null
@@ -981,9 +1125,54 @@ class AgentAccessibilityService : AccessibilityService() {
         if (soft == null) {
             val err = "failed to copy hardware buffer to software ARGB_8888 (possible OOM)"
             Log.e(TAG, "captureScreenBitmap failed: $err")
-            return null to err
+            return Triple(null, err, failedCode)
         }
-        return soft to null
+        return Triple(soft, null, null)
+    }
+
+    fun captureScreenBitmap(mutable: Boolean = false): Pair<Bitmap?, String?> {
+        val now = System.currentTimeMillis()
+        val lastAt = synchronized(screenshotCacheLock) { lastScreenshotAtMs }
+        if (ScreenshotCapturePolicy.shouldServeCacheBeforeCapture(lastAt, now)) {
+            copyCachedScreenshot(mutable, now)?.let { return it to null }
+        }
+
+        var (bmp, err, code) = captureScreenBitmapViaA11y(mutable)
+        if (bmp != null) {
+            cacheScreenshot(bmp, System.currentTimeMillis())
+            return bmp to null
+        }
+
+        if (code == ScreenshotCapturePolicy.ERROR_INTERVAL_TIME_SHORT) {
+            copyCachedScreenshot(mutable, System.currentTimeMillis())?.let { return it to null }
+            try {
+                Thread.sleep(ScreenshotCapturePolicy.INTERVAL_RETRY_DELAY_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null to (err ?: "interrupted waiting for screenshot cooldown")
+            }
+            val retry = captureScreenBitmapViaA11y(mutable)
+            bmp = retry.first
+            err = retry.second
+            code = retry.third
+            if (bmp != null) {
+                cacheScreenshot(bmp, System.currentTimeMillis())
+                return bmp to null
+            }
+        }
+
+        val shellAvailable = PrivilegedShellHolder.get().status().available
+        if (ScreenshotCapturePolicy.shouldUseShellFallback(code, err, shellAvailable)) {
+            val (shellBmp, shellErr) = captureScreenBitmapViaShell(mutable)
+            if (shellBmp != null) {
+                Log.i(TAG, "captureScreenBitmap recovered via shell screencap fallback")
+                cacheScreenshot(shellBmp, System.currentTimeMillis())
+                return shellBmp to null
+            }
+            return null to "${err ?: "a11y screenshot failed"}; $shellErr"
+        }
+
+        return null to (err ?: "screenshot failed")
     }
 
     /**
@@ -1089,6 +1278,70 @@ class AgentAccessibilityService : AccessibilityService() {
      * gagal saat app target memasang FLAG_SECURE, saat overlay OEM aktif,
      * atau saat layanan accessibility di-throttle sistem.
      */
+    private fun dispatchGestureAndAwait(gesture: GestureDescription, durationMs: Long, label: String): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.w(TAG, "$label called on main thread — dispatching without blocking main looper")
+            return dispatchGesture(gesture, null, null)
+        }
+        val outcome = awaitGestureOutcome(durationMs) { onComplete, onCancel ->
+            dispatchGesture(
+                gesture,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        onComplete()
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        onCancel()
+                    }
+                },
+                mainHandler
+            )
+        }
+        if (outcome != GestureOutcome.COMPLETED) {
+            Log.w(TAG, "$label gesture outcome: $outcome (dur=${durationMs}ms)")
+        }
+        return outcome == GestureOutcome.COMPLETED
+    }
+
+    private fun detectCurrentSystemNavTop(): Int {
+        val (_, displayH) = PhysicalDisplayMetrics.getRealSize(this)
+        if (displayH <= 0) return 0
+        val winList = try { windows } catch (_: Throwable) { null } ?: return 0
+        var navTop = Int.MAX_VALUE
+        for (w in winList) {
+            val root = try { w.root } catch (_: Throwable) { null } ?: continue
+            if (root.packageName?.toString() != AnnotatedScreenshotHelper.SYSTEM_UI_PACKAGE) continue
+            val r = Rect()
+            root.getBoundsInScreen(r)
+            if (r.top > displayH / 2 && r.height() in 1..(displayH / 3) && r.top < navTop) {
+                navTop = r.top
+            }
+        }
+        return if (navTop == Int.MAX_VALUE) 0 else navTop
+    }
+
+    private fun clickNodeOrAncestor(node: AccessibilityNodeInfo): Bounds? {
+        val b = boundsOf(node)
+        if (b.right <= b.left || b.bottom <= b.top) return null
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return b
+        }
+        var parent = try { node.parent } catch (_: Throwable) { null }
+        var hops = 0
+        while (parent != null && hops < 10) {
+            if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return b
+            }
+            parent = try { parent.parent } catch (_: Throwable) { null }
+            hops++
+        }
+        val isSysUi = node.packageName?.toString() == AnnotatedScreenshotHelper.SYSTEM_UI_PACKAGE
+        val navTop = detectCurrentSystemNavTop()
+        val safePoint = computeSafeTapPoint(b.left, b.top, b.right, b.bottom, navTop, isSysUi) ?: return null
+        return if (tap(safePoint.first, safePoint.second)) b else null
+    }
+
     fun tap(x: Int, y: Int): Boolean {
         val shell = PrivilegedShellHolder.get()
         if (shell.status().available) {
@@ -1099,41 +1352,31 @@ class AgentAccessibilityService : AccessibilityService() {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 80)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, null, null)
+        return dispatchGestureAndAwait(gesture, 80L, "tap($x,$y)")
     }
 
-    /** Finds the first node whose text/content-desc matches [text] and taps it. */
-    fun tapByText(text: String): Boolean {
+    /** Finds the first node whose text/content-desc/resource-id matches [text] and taps it. */
+    fun tapByTextBounds(text: String): Bounds? {
         val targets = text.split("|").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-        if (targets.isEmpty()) return false
+        if (targets.isEmpty()) return null
 
         val roots = getAllInteractiveRoots()
         for (root in roots) {
             val node = findNode(root) { n ->
                 val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
                 val cd = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                targets.any { target -> t.contains(target) || cd.contains(target) }
+                val id = n.viewIdResourceName?.trim()?.lowercase().orEmpty()
+                targets.any { target -> t.contains(target) || cd.contains(target) || id.contains(target) }
             }
             if (node != null) {
-                // 1. Coba klik semantik ACTION_CLICK terlebih dahulu (kebal resolusi layar)
-                if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return true
-                }
-                // 2. Jika node anak tidak clickable, coba klik parent/ancestor yang clickable
-                var parent = node.parent
-                while (parent != null) {
-                    if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                        return true
-                    }
-                    parent = parent.parent
-                }
-                // 3. Fallback ke pengetukan koordinat titik tengah
-                val b = boundsOf(node)
-                return tap(b.centerX(), b.centerY())
+                return clickNodeOrAncestor(node)
             }
         }
-        return false
+        return null
     }
+
+    /** Finds the first node whose text/content-desc/resource-id matches [text] and taps it. */
+    fun tapByText(text: String): Boolean = tapByTextBounds(text) != null
 
     /** Taps the first clickable node; returns its bounds when found. */
     fun tapFirstClickable(): Bounds? {
@@ -1161,7 +1404,7 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, dur)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, null, null)
+        return dispatchGestureAndAwait(gesture, dur, "swipe($x1,$y1->$x2,$y2)")
     }
 
     /**
@@ -1178,9 +1421,7 @@ class AgentAccessibilityService : AccessibilityService() {
      * Swipes based on semantic direction and amount (down, up, left, right).
      */
     fun swipeDirection(direction: String = "down", amount: String = "medium"): Boolean {
-        val dm = resources.displayMetrics
-        val width = dm.widthPixels
-        val height = dm.heightPixels
+        val (width, height) = PhysicalDisplayMetrics.getRealSize(this)
         val midX = width / 2
         val midY = height / 2
 
@@ -1368,8 +1609,16 @@ class AgentAccessibilityService : AccessibilityService() {
             add("monkey -p $packageName -c android.intent.category.LAUNCHER 1")
         }
         var lastError = "tidak ada percobaan yang dijalankan"
-        for (cmd in attempts) {
-            val res = shell.exec(cmd)
+        val deadlineMs = System.currentTimeMillis() + START_APP_SHELL_TOTAL_BUDGET_MS
+        for ((idx, cmd) in attempts.withIndex()) {
+            val remainingAttempts = attempts.size - idx
+            val budgets = computeStartAppAttemptBudgets(
+                deadlineMs = deadlineMs,
+                nowMs = System.currentTimeMillis(),
+                remainingAttempts = remainingAttempts
+            ) ?: return "launch_timeout: anggaran waktu startApp habis ($lastError)"
+            val execTimeoutMs = budgets.first
+            val res = shell.exec(cmd, execTimeoutMs)
             if (res.failure != null) {
                 // Transport mati/ditolak di tengah jalan — percuma mencoba sisanya.
                 return res.failure
@@ -1377,12 +1626,15 @@ class AgentAccessibilityService : AccessibilityService() {
             // `am start` melaporkan Error/Warning di stdout walau exit code 0.
             val combined = (res.stdout + "\n" + res.stderr)
             val rejected = combined.contains("Error:", true) || combined.contains("Permission Denial", true)
-            if (res.ok && !rejected && awaitForeground(packageName, SHELL_LAUNCH_VERIFY_TIMEOUT_MS)) {
+            val verifyBudgetMs = (deadlineMs - System.currentTimeMillis())
+                .coerceAtLeast(0L)
+                .coerceAtMost(budgets.second)
+            if (res.ok && !rejected && verifyBudgetMs > 0L && awaitForeground(packageName, verifyBudgetMs)) {
                 return null
             }
             lastError = when {
                 rejected -> combined.trim().lineSequence().firstOrNull { it.isNotBlank() } ?: "ditolak"
-                !res.ok -> "exit=${res.exitCode} ${res.stderr.take(160)}"
+                !res.ok -> "exit=${res.exitCode} ${res.stderr.ifBlank { res.stdout }.trim().take(160)}"
                 else -> "tidak muncul di foreground (yang tampil: ${currentPackage().ifEmpty { "tidak diketahui" }})"
             }
         }
@@ -1592,11 +1844,71 @@ class AgentAccessibilityService : AccessibilityService() {
      * apps (e.g. com.facebook.katana vs com.facebook.katana:parasitical)
      * and choose the correct one before launching.
      */
-    fun listPackages(): List<String> {
-        val pm = packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(intent, 0)
-        return apps.map { it.activityInfo.packageName }.distinct().sorted()
+    fun listPackages(scope: AgentCommand.PackageScope = AgentCommand.PackageScope.LAUNCHER): List<String> =
+        AgentCommand.listPackagesForContext(this, scope)
+
+    internal fun waitForNodeDetailed(
+        textMatch: String? = null,
+        descMatch: String? = null,
+        resIdMatch: String? = null,
+        timeoutMs: Long = 4000L
+    ): WaitForNodeMatch? {
+        val start = System.currentTimeMillis()
+        val deadline = start + timeoutMs
+        val targetText = textMatch?.lowercase()?.trim()
+        val targetDesc = descMatch?.lowercase()?.trim()
+        val targetResId = resIdMatch?.lowercase()?.trim()
+
+        while (System.currentTimeMillis() < deadline) {
+            var found: Pair<AccessibilityNodeInfo, Rect>? = null
+            val root = try { rootInActiveWindow } catch (_: Throwable) { null }
+            if (root != null) {
+                found = findMatchingNodeRecursive(root, targetText, targetDesc, targetResId, 0)
+            }
+            if (found == null) {
+                val winList = try { windows } catch (_: Throwable) { null } ?: emptyList()
+                for (w in winList) {
+                    val wRoot = try { w.root } catch (_: Throwable) { null } ?: continue
+                    found = findMatchingNodeRecursive(wRoot, targetText, targetDesc, targetResId, 0)
+                    if (found != null) break
+                }
+            }
+            if (found != null) {
+                val (node, rect) = found
+                val pkg = node.packageName?.toString().orEmpty()
+                val cls = node.className?.toString().orEmpty()
+                val text = node.text?.toString().orEmpty()
+                val desc = node.contentDescription?.toString().orEmpty()
+                val resId = node.viewIdResourceName.orEmpty()
+                val nodeId = ActionableNodeRegistry.generateNodeId(
+                    displayId = 0,
+                    windowId = node.windowId,
+                    packageName = pkg,
+                    resourceId = resId,
+                    className = cls,
+                    text = text,
+                    contentDescription = desc,
+                    ancestorPath = "",
+                    siblingIndex = 0,
+                    bounds = SnapshotBounds(rect.left, rect.top, rect.right, rect.bottom)
+                )
+                return WaitForNodeMatch(
+                    bounds = rect,
+                    text = text,
+                    contentDesc = desc,
+                    resourceId = resId,
+                    className = cls,
+                    packageName = pkg,
+                    nodeId = nodeId
+                )
+            }
+            try {
+                Thread.sleep(80L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        return null
     }
 
     /**
@@ -1609,36 +1921,8 @@ class AgentAccessibilityService : AccessibilityService() {
         resIdMatch: String? = null,
         timeoutMs: Long = 4000L
     ): Pair<Boolean, android.graphics.Rect?> {
-        val start = System.currentTimeMillis()
-        val deadline = start + timeoutMs
-        val targetText = textMatch?.lowercase()?.trim()
-        val targetDesc = descMatch?.lowercase()?.trim()
-        val targetResId = resIdMatch?.lowercase()?.trim()
-
-        while (System.currentTimeMillis() < deadline) {
-            var found: android.graphics.Rect? = null
-            val root = try { rootInActiveWindow } catch (_: Throwable) { null }
-            if (root != null) {
-                found = searchNodeRecursive(root, targetText, targetDesc, targetResId, 0)
-            }
-            if (found == null) {
-                val winList = try { windows } catch (_: Throwable) { null } ?: emptyList()
-                for (w in winList) {
-                    val wRoot = try { w.root } catch (_: Throwable) { null } ?: continue
-                    found = searchNodeRecursive(wRoot, targetText, targetDesc, targetResId, 0)
-                    if (found != null) break
-                }
-            }
-            if (found != null) {
-                return true to found
-            }
-            try {
-                Thread.sleep(80L)
-            } catch (_: InterruptedException) {
-                break
-            }
-        }
-        return false to null
+        val match = waitForNodeDetailed(textMatch, descMatch, resIdMatch, timeoutMs)
+        return (match != null) to match?.bounds
     }
 
     /**
@@ -1668,9 +1952,9 @@ class AgentAccessibilityService : AccessibilityService() {
             val targetResId = clickResId.lowercase().trim()
             val roots = getAllInteractiveRoots()
             for (root in roots) {
-                val r = searchNodeRecursive(root, null, null, targetResId, 0)
-                if (r != null) {
-                    clicked = tap(r.centerX(), r.centerY())
+                val found = findMatchingNodeRecursive(root, null, null, targetResId, 0)
+                if (found != null) {
+                    clicked = clickNodeOrAncestor(found.first) != null
                     break
                 }
             }
@@ -1688,13 +1972,13 @@ class AgentAccessibilityService : AccessibilityService() {
         return Triple(true, found, rect)
     }
 
-    private fun searchNodeRecursive(
+    private fun findMatchingNodeRecursive(
         node: AccessibilityNodeInfo,
         textTarget: String?,
         descTarget: String?,
         resIdTarget: String?,
         depth: Int = 0
-    ): android.graphics.Rect? {
+    ): Pair<AccessibilityNodeInfo, Rect>? {
         if (depth > 50) return null
         val t = node.text?.toString()?.lowercase()?.trim().orEmpty()
         val cd = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
@@ -1705,14 +1989,14 @@ class AgentAccessibilityService : AccessibilityService() {
         val idMatches = resIdTarget != null && id.contains(resIdTarget)
 
         if (textMatches || descMatches || idMatches) {
-            val r = android.graphics.Rect()
+            val r = Rect()
             node.getBoundsInScreen(r)
-            if (r.width() > 0 && r.height() > 0) return r
+            if (r.width() > 0 && r.height() > 0) return node to r
         }
 
         for (i in 0 until node.childCount) {
             val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
-            val found = searchNodeRecursive(child, textTarget, descTarget, resIdTarget, depth + 1)
+            val found = findMatchingNodeRecursive(child, textTarget, descTarget, resIdTarget, depth + 1)
             if (found != null) return found
         }
         return null
