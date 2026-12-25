@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 73 = 1.2.24-dev.4 (DEV) — narrow-screen 320dp layout fixes caught on CloudPhone V08 (Android 16 720x1280).
-        versionCode = 73
-        versionName = "1.2.24-dev.4"
+        // versionCode 74 = 1.2.24-dev.5 (DEV) — finalize 320dp header/bottom-nav zero-ellipsis layout verified on 720x1280 @ 360dpi.
+        versionCode = 74
+        versionName = "1.2.24-dev.5"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.

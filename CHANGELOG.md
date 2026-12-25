@@ -11,6 +11,17 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.24-dev.5] - 2026-12-26 (DEV)
+
+Prerelease dev (`versionCode = 74`, `versionName = "1.2.24-dev.5"`) yang menuntaskan ellipsis pada header dan navigasi bawah di layar sempit `320dp` (`720×1280 @ 360dpi`).
+
+### Perubahan Utama
+- **Header & navigasi bawah bebas ellipsis (`activity_main.xml`):** Mengurangi `paddingHorizontal` root dari `16dp` ke `12dp`, mengganti font `monospace` menjadi `sans-serif-medium` pada `versionTv`, `btnLangToggle`, dan kelima tab dock bawah, menghapus `singleLine="true"` agar `autoSizeTextType="uniform"` aktif, serta menetapkan tinggi tetap (`22dp` judul header, `16dp` label dock) sehingga `Agent GoSosmed` dan `Diagnostik` tampil utuh di `320dp`.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **Uji visual `320dp` MuMuPlayer (`720×1280 @ 360dpi`):** `Agent GoSosmed`, `v1.2.24-dev.4 (73)`, `Layar: 720×1280 @ 2.25x`, dan `Beranda` / `Setup` / `Diagnostik` / `Log` / `Legal` tampil penuh dalam satu baris tanpa pemotongan maupun ellipsis.
+- Menunggu hasil test JVM, lint rilis, dan pemasangan APK bertanda tangan `v1.2.24-dev.5` pada HP fisik `2c76b8a3`.
+
 ## [1.2.24-dev.4] - 2026-12-26 (DEV)
 
 Prerelease dev (`versionCode = 73`, `versionName = "1.2.24-dev.4"`) untuk memperbaiki tiga bug tata letak layar sempit (`320dp`, `720×1280 @ 2.25x`) yang ditemukan langsung pada CloudPhone `V08 Cloud 30D (E2E)` (`OnePlus HD1900`, Android 16).
