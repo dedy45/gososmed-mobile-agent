@@ -6,6 +6,7 @@ import android.util.Log
 import com.gososmed.agent.AgentAccessibilityService
 import com.gososmed.agent.AgentForegroundService
 import com.gososmed.agent.AgentLog
+import com.gososmed.agent.AgentWsClient
 import com.gososmed.agent.privileged.PrivilegedShell
 import com.gososmed.agent.privileged.PrivilegedShellHolder
 import com.gososmed.agent.privileged.ShellResult
@@ -42,7 +43,14 @@ class DynamicHidingManager(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val isAutomationLeaseActive: () -> Boolean = {
         try {
-            AgentForegroundService.instance?.hasActiveAutomationLease() == true
+            AgentForegroundService.hasActiveAutomationLeaseGlobal()
+        } catch (_: Throwable) {
+            false
+        }
+    },
+    private val isServerConnected: () -> Boolean = {
+        try {
+            AgentWsClient.instance?.isConnected() == true
         } catch (_: Throwable) {
             false
         }
@@ -66,6 +74,9 @@ class DynamicHidingManager(
 
     @Volatile
     private var returnedFromTransient: Boolean = false
+
+    @Volatile
+    private var consecutiveRecoveryDumpFailures: Int = 0
 
     @Volatile
     var writeDeniedCooldownUntilMs: Long = 0L
@@ -541,15 +552,31 @@ class DynamicHidingManager(
         shell: PrivilegedShell = shellProvider(),
         startWatcherIfStillProtected: Boolean = true
     ): Boolean {
-        if (!hasSavedA11yKeys()) return false
+        if (AgentAccessibilityService.userDisabled) return false
+        if (!hasSavedA11yKeys()) {
+            consecutiveRecoveryDumpFailures = 0
+            return false
+        }
         if (!shell.status().available) return false
         if (isWriteBlockedByCooldown()) return false
 
         val cfg = getConfig()
         val dump = shell.exec("dumpsys activity activities", 3_000L)
         val topPkg = if (dump.ok) ForegroundDumpParser.parseTopPackage(dump.stdout) else null
-        val topSignals = topPkg?.let { cfg.signalsFor(it) }
-        if (topPkg != null && topSignals != null && Signal.ACCESSIBILITY in topSignals) {
+        if (!dump.ok || topPkg == null) {
+            val fails = consecutiveRecoveryDumpFailures + 1
+            consecutiveRecoveryDumpFailures = fails
+            if (fails < MAX_CONSECUTIVE_DUMP_FAILURES) {
+                log("Anti-Deteksi startup: dumpsys belum siap ($fails/$MAX_CONSECUTIVE_DUMP_FAILURES), tunda pemulihan")
+                return false
+            }
+            consecutiveRecoveryDumpFailures = 0
+            log("Anti-Deteksi startup: dumpsys gagal $fails kali, memulihkan state tanpa force cooldown")
+            return restoreAll(shell, force = false)
+        }
+        consecutiveRecoveryDumpFailures = 0
+        val topSignals = cfg.signalsFor(topPkg)
+        if (topSignals != null && Signal.ACCESSIBILITY in topSignals) {
             setPausedFlag(true)
             if (startWatcherIfStillProtected) {
                 startA11yWatcher(protectedPackage = topPkg, config = cfg)
@@ -557,17 +584,17 @@ class DynamicHidingManager(
             log("Anti-Deteksi startup: masih di $topPkg, menjaga jeda A11y dengan ADB watcher")
             return false
         }
-        return if (topPkg != null && topSignals != null) {
+        return if (topSignals != null) {
             log("Anti-Deteksi startup: memulihkan A11y tersisa saat di $topPkg")
             restoreAccessibilitySignal(shell)
         } else {
-            log("Anti-Deteksi startup: memulihkan state tersembunyi tersisa (top=${topPkg ?: "unknown"})")
-            restoreAll(shell, force = true)
+            log("Anti-Deteksi startup: memulihkan state tersembunyi tersisa (top=$topPkg)")
+            restoreAll(shell, force = false)
         }
     }
 
     fun recoverStaleHiddenStateOnStartupAsync(): Job? {
-        if (!hasSavedA11yKeys()) return null
+        if (AgentAccessibilityService.userDisabled || !hasSavedA11yKeys()) return null
         return scope.launch {
             reconcileMutex.withLock {
                 recoverStaleHiddenStateOnStartup(shellProvider())
@@ -616,6 +643,10 @@ class DynamicHidingManager(
         if (restartedFor == packageName) return false
         if (returnedFromTransient) return false
         if (isAutomationLeaseActive()) return false
+        if (packageName in AUTOMATION_TARGET_PACKAGES && isServerConnected()) {
+            log("Anti-Deteksi: restartForLaunch dilewati untuk paket otomasi $packageName saat terhubung ke server")
+            return false
+        }
         return true
     }
 

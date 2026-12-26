@@ -102,7 +102,8 @@ class AgentWsClient(
             AgentCommand.CMD_CLEANUP_MEDIA,
             AgentCommand.CMD_SCAN_MEDIA,
             AgentCommand.CMD_ADD_MEDIA,
-            AgentCommand.CMD_SET_CLIPBOARD
+            AgentCommand.CMD_SET_CLIPBOARD,
+            AgentCommand.CMD_AUTOMATION_LEASE
         )
 
         private val V2_NON_MUTATING_COMMANDS = setOf(

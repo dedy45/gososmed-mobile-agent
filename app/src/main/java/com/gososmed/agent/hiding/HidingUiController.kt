@@ -215,7 +215,7 @@ object HidingUiController {
         if (disallowed.isNotEmpty()) {
             container.addView(TextView(context).apply {
                 textSize = 12f
-                text = "Paket otomasi GoSosmed terdeteksi. Wireless Debugging dan Aksesibilitas dikunci agar agent tidak mematikan dirinya sendiri."
+                text = "Paket otomasi GoSosmed terdeteksi. Wireless Debugging dan Aksesibilitas dikunci agar agent tidak mematikan dirinya sendiri. Menyembunyikan Opsi Pengembang atau USB Debugging tidak akan memicu restart otomatis saat terhubung ke server."
                 setPadding(0, 0, 0, smallPad)
             })
         }

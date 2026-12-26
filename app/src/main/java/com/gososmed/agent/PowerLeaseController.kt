@@ -9,12 +9,16 @@ class PowerLeaseController(
 ) {
     companion object {
         const val DEFAULT_IDLE_GRACE_MS = 30_000L
+        const val DEFAULT_AUTOMATION_LEASE_TTL_MS = 180_000L
+        const val MIN_AUTOMATION_LEASE_TTL_MS = 10_000L
+        const val MAX_AUTOMATION_LEASE_TTL_MS = 600_000L
     }
 
     private val lock = Any()
     private var activeOperations: Int = 0
     private var serverModePinned: Boolean = false
     private var leaseExpiresAtMs: Long = 0L
+    private var automationLeaseExpiresAtMs: Long = 0L
 
     fun beginOperation(nowMs: Long = System.currentTimeMillis()) = synchronized(lock) {
         activeOperations++
@@ -34,10 +38,37 @@ class PowerLeaseController(
         serverModePinned = pinned
     }
 
+    fun acquireAutomationLease(
+        ttlMs: Long = DEFAULT_AUTOMATION_LEASE_TTL_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long = synchronized(lock) {
+        val clamped = ttlMs.coerceIn(MIN_AUTOMATION_LEASE_TTL_MS, MAX_AUTOMATION_LEASE_TTL_MS)
+        automationLeaseExpiresAtMs = nowMs + clamped
+        automationLeaseExpiresAtMs
+    }
+
+    fun renewAutomationLease(
+        ttlMs: Long = DEFAULT_AUTOMATION_LEASE_TTL_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long = acquireAutomationLease(ttlMs, nowMs)
+
+    fun releaseAutomationLease() = synchronized(lock) {
+        automationLeaseExpiresAtMs = 0L
+    }
+
+    fun automationLeaseExpiresAtMs(): Long = synchronized(lock) {
+        automationLeaseExpiresAtMs
+    }
+
+    fun automationLeaseRemainingMs(nowMs: Long = System.currentTimeMillis()): Long = synchronized(lock) {
+        (automationLeaseExpiresAtMs - nowMs).coerceAtLeast(0L)
+    }
+
     fun reset() = synchronized(lock) {
         activeOperations = 0
         serverModePinned = false
         leaseExpiresAtMs = 0L
+        automationLeaseExpiresAtMs = 0L
     }
 
     fun shouldHoldCpuLock(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
@@ -58,7 +89,7 @@ class PowerLeaseController(
     }
 
     fun hasActiveCommandLease(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
-        activeOperations > 0 || nowMs < leaseExpiresAtMs
+        activeOperations > 0 || nowMs < leaseExpiresAtMs || nowMs < automationLeaseExpiresAtMs
     }
 
     fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {

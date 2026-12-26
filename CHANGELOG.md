@@ -11,6 +11,22 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.25-dev.2] - 2026-12-26 (DEV)
+
+Prerelease dev (`versionCode = 78`, `versionName = "1.2.25-dev.2"`) yang menuntaskan 5 temuan lanjutan pasca uji live `v1.2.25-dev.1` di HP fisik `2c76b8a3` (HyperOS `OS2.0`, Threads `460.0.0.49.74`).
+
+### Perubahan Utama
+- **Heuristik PiP aman untuk modal tengah (`AgentAccessibilityService.kt`):** Fallback ukuran `isLikelyPipWindow()` sekarang hanya aktif saat `!isFocused && !isActive`, menempel pada tepi horizontal layar, dan bukan modal di tengah layar. Dialog konfirmasi kecil di tengah maupun bawah-tengah tidak lagi tergeser ke belakang Activity utama.
+- **Pemulihan A11y tanpa loop & lepas dari `onUnbind`/`onDestroy` (`AgentAccessibilityService.kt`, `DynamicHidingManager.kt`, `AgentForegroundService.kt`):** Menghapus panggilan `recoverStaleHiddenStateOnStartupAsync()` dari `onUnbind()` dan `onDestroy()`, menjaga `onServiceConnected()` serta `startWatchdog()` dengan guard `!userDisabled && !hidingPausedByStealth`, menunggu 5 kegagalan `dumpsys` berturut-turut sebelum memulihkan saat `dumpsys` null/gagal, serta menghapus `force = true` agar cooldown `WRITE_SECURE_SETTINGS` tetap dihormati.
+- **Perintah `automation_lease` dengan TTL panjang (`PowerLeaseController.kt`, `AgentForegroundService.kt`, `AgentCommand.kt`, `AgentWsClient.kt`):** Menambahkan perintah service-free non-UI `automation_lease` (`acquire`, `renew`, `release`, `status`, TTL default `180_000 ms`, rentang `10_000..600_000 ms`) sehingga `hasActiveAutomationLease()` tetap aktif melewati jeda upload/verifikasi/LLM lebih dari 30 detik tanpa memicu `WIFI_MODE_FULL_LOW_LATENCY` permanen saat idle.
+- **Blokir `restartForLaunch()` pada 7 paket otomasi saat terhubung ke server (`DynamicHidingManager.kt`, `HidingUiController.kt`):** `shouldRestartForLaunch()` melewati restart otomatis untuk `AUTOMATION_TARGET_PACKAGES` ketika `AgentWsClient` terhubung ke server, dan dialog per-app menampilkan peringatan yang jelas.
+- **Tab ke-5 `Profile` Threads `460.0.0.49.74` di `AnnotatedScreenshotHelper.kt`:** Terbukti dari dump XML nyata `2c76b8a3` (`TOTAL_NODES=93`, `MAX_DEPTH=23`): `barcelona_tab_profile` berada di kedalaman `14` dengan `clickable="false"`, `text=""`, `content-desc=""`, dan **`focusable="true"`** (bukan karena `list.size >= 150`). `NodeInput` kini membaca `focusable`, mengenali kontrol bernama `focusable` (`tab`/`button`/`btn`, `48..480 × 48..320`) dengan fallback label dari `resourceId`, serta menaikkan batas kedalaman dari `20` ke `WindowRootCollector.MAX_DEPTH` (`36`) agar node `Button` Threads di kedalaman `21..23` ikut terbaca.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **Dump XML nyata Threads `460.0.0.49.74` (`2c76b8a3`):** Akar masalah terukur langsung (`barcelona_tab_profile` di `[947,2402][1172,2570]`, `focusable="true"`, `clickable="false"`, `content-desc=""`).
+- **JVM Unit Test, Build, & Lint:** Diverifikasi lokal (`gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain`) dengan tes regresi baru untuk kelima perbaikan.
+- **Menunggu verifikasi APK bertanda tangan:** Pemasangan `v1.2.25-dev.2` pada HP fisik `2c76b8a3` untuk memverifikasi `annotatedScreenshot` Threads live, `automation_lease`, PiP YouTube + modal tengah, dan transisi Splash Screen HyperOS `OS2.0`.
+
 ## [1.2.25-dev.1] - 2026-12-26 (DEV)
 
 Prerelease dev (`versionCode = 77`, `versionName = "1.2.25-dev.1"`) di atas `v1.2.24` (`c8187bb`) untuk menuntaskan temuan F-01 hingga F-08 pada uji live HP fisik `2312DRA50G` (HyperOS `OS2.0`) dan memvalidasinya di emulator sebelum pengujian ulang pada HP fisik.

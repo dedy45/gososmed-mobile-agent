@@ -138,6 +138,7 @@ object AgentCommand {
     // v1.2.21: Presisi Observasi AI & Fail-Closed Security Guard (DMAI)
     const val CMD_CHECK_SECURITY_CHALLENGE = "checkSecurityChallenge"
     const val CMD_NODE_INSPECTOR = "nodeInspector"
+    const val CMD_AUTOMATION_LEASE = "automation_lease"
     /**
      * v0.9.0 — command yang TIDAK memerlukan AccessibilityService.
      * Dipakai dua hal:
@@ -164,7 +165,7 @@ object AgentCommand {
         CMD_PING, CMD_HEALTH, CMD_CAPABILITIES, CMD_STAGE_MEDIA, CMD_CLEANUP_MEDIA,
         CMD_START_LOCAL_SERVER, CMD_STOP_LOCAL_SERVER, CMD_GLOBAL_DIM,
         CMD_SET_DISPLAY_POWER, CMD_RESTART_SYSTEM_UI, CMD_DISPLAY_SIZE, CMD_DISPLAY_DENSITY,
-        CMD_SET_CLIPBOARD, CMD_SCAN_MEDIA, CMD_ADD_MEDIA
+        CMD_SET_CLIPBOARD, CMD_SCAN_MEDIA, CMD_ADD_MEDIA, CMD_AUTOMATION_LEASE
     )
     /**
      * Command yang berpotensi memakan waktu (menunggu launch/kill/wake)
@@ -1346,6 +1347,49 @@ object AgentCommand {
             }
             CMD_CAPABILITIES -> {
                 resp.put("ok", true).put("result", AgentAccessibilityService.capabilitiesSnapshot(appContext()))
+            }
+            CMD_AUTOMATION_LEASE -> {
+                val action = req.optString("action", "acquire").trim().lowercase()
+                val ttlMs = req.optLong("ttl_ms", PowerLeaseController.DEFAULT_AUTOMATION_LEASE_TTL_MS)
+                val nowMs = System.currentTimeMillis()
+                val ctrl = AgentForegroundService.sharedPowerLease
+                when (action) {
+                    "acquire", "renew" -> {
+                        val exp = ctrl.acquireAutomationLease(ttlMs, nowMs)
+                        val clamped = ttlMs.coerceIn(
+                            PowerLeaseController.MIN_AUTOMATION_LEASE_TTL_MS,
+                            PowerLeaseController.MAX_AUTOMATION_LEASE_TTL_MS
+                        )
+                        resp.put("ok", true).put("result", JSONObject().apply {
+                            put("active", true)
+                            put("action", action)
+                            put("ttl_ms", clamped)
+                            put("remaining_ms", ctrl.automationLeaseRemainingMs(nowMs))
+                            put("expires_at_ms", exp)
+                        })
+                    }
+                    "release" -> {
+                        ctrl.releaseAutomationLease()
+                        resp.put("ok", true).put("result", JSONObject().apply {
+                            put("active", false)
+                            put("action", "release")
+                            put("remaining_ms", 0L)
+                            put("expires_at_ms", 0L)
+                        })
+                    }
+                    "status" -> {
+                        val rem = ctrl.automationLeaseRemainingMs(nowMs)
+                        resp.put("ok", true).put("result", JSONObject().apply {
+                            put("active", ctrl.hasActiveCommandLease(nowMs))
+                            put("action", "status")
+                            put("remaining_ms", rem)
+                            put("expires_at_ms", ctrl.automationLeaseExpiresAtMs())
+                        })
+                    }
+                    else -> {
+                        resp.put("ok", false).put("error", "invalid automation_lease action: $action")
+                    }
+                }
             }
             CMD_STAGE_MEDIA -> {
                 val ctx = appContext()

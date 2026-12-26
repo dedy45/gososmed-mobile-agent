@@ -17,6 +17,7 @@ class DynamicHidingManagerTest {
 
     @After
     fun tearDown() {
+        AgentAccessibilityService.userDisabled = false
         AgentAccessibilityService.hidingPausedByStealth = false
         DynamicHidingManager.installForTest(null)
     }
@@ -570,5 +571,55 @@ class DynamicHidingManagerTest {
         manager.reconcileAsyncJob("com.bca")?.join()
         assertEquals("0", mockShell.currentSettings["global/development_settings_enabled"])
         assertEquals("", manager.lastHidingError)
+    }
+
+    @Test
+    fun `recoverStaleHiddenStateOnStartup delays restore on transient dumpsys nulls, honors cooldown, and skips userDisabled`() {
+        val mockShell = MockShell().apply {
+            currentSettings["secure/enabled_accessibility_services"] = ""
+            currentSettings["secure/accessibility_enabled"] = "0"
+            dumpsysOk = false
+        }
+        val store = MemoryHidingStore().apply {
+            saveOriginal("secure/enabled_accessibility_services", DynamicHidingManager.SELF_A11Y_COMPONENT)
+            saveOriginal("secure/accessibility_enabled", "1")
+        }
+        val manager = DynamicHidingManager(store = store, shellProvider = { mockShell })
+
+        AgentAccessibilityService.userDisabled = true
+        assertFalse(manager.recoverStaleHiddenStateOnStartup(mockShell, startWatcherIfStillProtected = false))
+        assertTrue(mockShell.executedCommands.isEmpty())
+
+        AgentAccessibilityService.userDisabled = false
+        for (i in 1 until DynamicHidingManager.MAX_CONSECUTIVE_DUMP_FAILURES) {
+            assertFalse(manager.recoverStaleHiddenStateOnStartup(mockShell, startWatcherIfStillProtected = false))
+            assertEquals("0", mockShell.currentSettings["secure/accessibility_enabled"])
+        }
+
+        // Next failure triggers restore without bypassing WRITE_SECURE_SETTINGS cooldown.
+        mockShell.denySecureSettingsWrite = true
+        assertFalse(manager.recoverStaleHiddenStateOnStartup(mockShell, startWatcherIfStillProtected = false))
+        assertTrue(manager.isWriteBlockedByCooldown())
+        assertTrue(store.getAllSavedKeys().isNotEmpty())
+
+        val commandsAfterDeny = mockShell.executedCommands.size
+        mockShell.denySecureSettingsWrite = false
+        assertFalse(manager.recoverStaleHiddenStateOnStartup(mockShell, startWatcherIfStillProtected = false))
+        assertEquals(commandsAfterDeny, mockShell.executedCommands.size)
+    }
+
+    @Test
+    fun `shouldRestartForLaunch skips automation targets while server is connected but allows banking apps`() {
+        val mockShell = MockShell()
+        val manager = DynamicHidingManager(
+            store = MemoryHidingStore(),
+            shellProvider = { mockShell },
+            isAutomationLeaseActive = { false },
+            isServerConnected = { true },
+        )
+
+        assertFalse(manager.shouldRestartForLaunch("com.instagram.android", anyHidden = true, shellAvailable = true, hasContext = true))
+        assertFalse(manager.shouldRestartForLaunch("com.shopee.id", anyHidden = true, shellAvailable = true, hasContext = true))
+        assertTrue(manager.shouldRestartForLaunch("com.bca", anyHidden = true, shellAvailable = true, hasContext = true))
     }
 }

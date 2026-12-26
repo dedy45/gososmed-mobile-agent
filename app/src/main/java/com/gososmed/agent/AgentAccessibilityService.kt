@@ -310,13 +310,21 @@ class AgentAccessibilityService : AccessibilityService() {
         ): Boolean {
             if (info.isInPictureInPicture) return true
             if (info.type != AccessibilityWindowInfo.TYPE_APPLICATION) return false
+            if (info.isFocused || info.isActive) return false
             if (displayWidth <= 0 || displayHeight <= 0) return false
             val screenArea = displayWidth.toLong() * displayHeight.toLong()
             if (screenArea <= 0L || info.area <= 0L) return false
             val ratio = info.area.toDouble() / screenArea.toDouble()
-            return ratio < 0.25 &&
-                info.width < (displayWidth * 0.60).toInt() &&
-                info.height < (displayHeight * 0.55).toInt()
+            if (ratio >= 0.25 || info.width >= (displayWidth * 0.60).toInt() || info.height >= (displayHeight * 0.55).toInt()) {
+                return false
+            }
+            val edgeMarginX = (displayWidth * 0.08).toInt().coerceAtLeast(16)
+            val touchesHorizontalEdge = info.left <= edgeMarginX || info.right >= displayWidth - edgeMarginX
+            val centerX = (info.left + info.right) / 2
+            val centerY = (info.top + info.bottom) / 2
+            val isCentered = kotlin.math.abs(centerX - displayWidth / 2) <= (displayWidth * 0.15).toInt() &&
+                kotlin.math.abs(centerY - displayHeight / 2) <= (displayHeight * 0.15).toInt()
+            return touchesHorizontalEdge && !isCentered
         }
 
         /**
@@ -828,11 +836,13 @@ class AgentAccessibilityService : AccessibilityService() {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to pin foreground service from a11y: ${t.message}")
         }
-        try {
-            com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
-                .recoverStaleHiddenStateOnStartupAsync()
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to recover stale hiding state on connect: ${t.message}")
+        if (!userDisabled && !hidingPausedByStealth) {
+            try {
+                com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+                    .recoverStaleHiddenStateOnStartupAsync()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to recover stale hiding state on connect: ${t.message}")
+            }
         }
         notifyStateChanged()
     }
@@ -907,12 +917,6 @@ class AgentAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacks(burstReadRunnable)
         bound = false
         instance = null
-        try {
-            com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
-                .recoverStaleHiddenStateOnStartupAsync()
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to recover stale hiding state on connect: ${t.message}")
-        }
         notifyStateChanged()
         // Auto-revive hanya bila pengguna memang mengaktifkan layanan ini.
         //
@@ -956,12 +960,6 @@ class AgentAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacks(burstReadRunnable)
         clearScreenshotCache()
         screenshotExecutor.shutdownNow()
-        try {
-            com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
-                .recoverStaleHiddenStateOnStartupAsync()
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to recover stale hiding state on connect: ${t.message}")
-        }
         notifyStateChanged()
         super.onDestroy()
     }

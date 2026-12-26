@@ -34,7 +34,8 @@ object AnnotatedScreenshotHelper {
         val editable: Boolean,
         val focused: Boolean,
         val isPassword: Boolean,
-        val children: List<NodeInput> = emptyList()
+        val children: List<NodeInput> = emptyList(),
+        val focusable: Boolean = false
     ) {
         val width: Int get() = right - left
         val height: Int get() = bottom - top
@@ -333,7 +334,7 @@ object AnnotatedScreenshotHelper {
         depth: Int,
         suppressedLabels: Set<String>
     ): Int {
-        if (depth > 20 || list.size >= 150) return nextId
+        if (depth > WindowRootCollector.MAX_DEPTH || list.size >= 150) return nextId
         var currentId = nextId
 
         val isPwd = node.isPassword
@@ -351,7 +352,20 @@ object AnnotatedScreenshotHelper {
         val hasSemanticDesc = desc.isNotEmpty() && !desc.equals("null", ignoreCase = true)
         val hasLabel = label.isNotEmpty()
 
-        val isMediaTileCandidate = !hasLabel && node.clickable &&
+        val isFocusableNamedControl = !hasLabel &&
+            node.focusable &&
+            node.resourceId.isNotEmpty() &&
+            node.width in 48..480 &&
+            node.height in 48..320 &&
+            (node.resourceId.contains("tab", ignoreCase = true) ||
+                node.resourceId.contains("button", ignoreCase = true) ||
+                node.resourceId.contains("btn", ignoreCase = true))
+
+        if (label.isEmpty() && isFocusableNamedControl) {
+            label = node.resourceId.substringAfterLast("/").ifEmpty { node.resourceId }
+        }
+
+        val isMediaTileCandidate = !hasLabel && !isFocusableNamedControl && node.clickable &&
             node.width >= 60 && node.height >= 60 &&
             (node.className.contains("FrameLayout") ||
                 node.className.contains("ImageView") ||
@@ -378,7 +392,7 @@ object AnnotatedScreenshotHelper {
             directLabel.lowercase() in suppressedLabels
 
         val isInteractive = !isCollapsedNonInteractiveChild &&
-            (node.clickable || isActionableClass || hasSemanticDesc || isMediaTileCandidate ||
+            (node.clickable || isActionableClass || hasSemanticDesc || isMediaTileCandidate || isFocusableNamedControl ||
                 (hasLabel && node.className.contains("TextView"))) &&
             !isHugeEmptyLayout &&
             node.width > 15 && node.height > 15
@@ -440,7 +454,7 @@ object AnnotatedScreenshotHelper {
     private fun toNodeInput(node: AccessibilityNodeInfo, depth: Int): NodeInput {
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val children = if (depth < 20) {
+        val children = if (depth < WindowRootCollector.MAX_DEPTH) {
             val count = try { node.childCount } catch (_: Throwable) { 0 }
             buildList(count) {
                 for (i in 0 until count) {
@@ -465,7 +479,8 @@ object AnnotatedScreenshotHelper {
             editable = node.isEditable,
             focused = node.isFocused,
             isPassword = node.isPassword,
-            children = children
+            children = children,
+            focusable = node.isFocusable
         )
     }
 }

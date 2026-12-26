@@ -109,6 +109,7 @@ Response (APK → Server):
 | `cleanupMedia` | — | Fail-closed: menghapus file staging berawalan `gosmed_*`, `gososmed_*`, `reel_*`, `staged_*`, `post_*` (termasuk `.trashed-*`/`.pending-*` & `DCIM/GoSosmed`); `ok: false` bila `remaining_count > 0`, selalu menyertakan `result` lengkap (`remaining_count`, `remaining_files`, `shell_available`, `shell_error`, `errors`). |
 | `scanMedia` / `addMedia` | `path`, `timeout_ms?` | `{ "ok", "path", "uri" }` |
 | `setClipboard` | `text` | `{ "ok": true, "length": N }` |
+| `automation_lease` | `action` (`acquire`\|`renew`\|`release`\|`status`), `ttl_ms?` (`10000..600000`, default `180000`) | `{ "active", "action", "ttl_ms?", "remaining_ms", "expires_at_ms" }` |
 | `startLocalServer` | — | `{ "url": "http://<ip>:8765" }` |
 | `stopLocalServer` | — | `{ "ok": true }` |
 | `globalDim` | `enabled?`, `brightness?` | `{ "dimmed", "brightness", "applied_via_shell" }` |

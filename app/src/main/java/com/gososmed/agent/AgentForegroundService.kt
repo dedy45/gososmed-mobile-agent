@@ -73,6 +73,10 @@ class AgentForegroundService : Service() {
         var instance: AgentForegroundService? = null
             private set
 
+        internal val sharedPowerLease = PowerLeaseController()
+
+        fun hasActiveAutomationLeaseGlobal(): Boolean = sharedPowerLease.hasActiveCommandLease()
+
         @Volatile
         var lastPairedCode: String = ""
             private set
@@ -96,7 +100,7 @@ class AgentForegroundService : Service() {
     // On-demand CPU & Wi-Fi power leases: held only while executing commands,
     // streaming frames, or within the short idle grace window (plus CPU-only pin
     // when explicit Server Mode is enabled).
-    private val powerLease = PowerLeaseController()
+    private val powerLease = sharedPowerLease
     private val powerLockGuard = Any()
     private var powerReleaseFuture: ScheduledFuture<*>? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -324,8 +328,10 @@ class AgentForegroundService : Service() {
                 AdbPairingController.maybeAutoReconnect(3500L)
 
                 // 2) Reconcile aksesibilitas dari OS settings & pulihkan state hiding yang tertinggal
-                com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
-                    .recoverStaleHiddenStateOnStartupAsync()
+                if (!AgentAccessibilityService.userDisabled && !AgentAccessibilityService.hidingPausedByStealth) {
+                    com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+                        .recoverStaleHiddenStateOnStartupAsync()
+                }
                 AgentAccessibilityService.reconcileFromSettings(applicationContext)
 
                 // 3) Update notifikasi live & rekonsiliasi power lock

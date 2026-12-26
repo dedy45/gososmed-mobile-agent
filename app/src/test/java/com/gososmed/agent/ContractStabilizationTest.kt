@@ -56,7 +56,9 @@ class ContractStabilizationTest {
         AgentUpdateState.resetForTest()
         AgentLog.clear()
         AgentAccessibilityService.hidingPausedByStealth = false
+        AgentAccessibilityService.userDisabled = false
         DynamicHidingManager.installForTest(null)
+        AgentForegroundService.sharedPowerLease.reset()
     }
 
     @Test
@@ -706,5 +708,165 @@ class ContractStabilizationTest {
         ctrl.endOperation(nowMs = 200L)
         assertTrue(ctrl.hasActiveCommandLease(nowMs = 1_199L))
         assertFalse(ctrl.hasActiveCommandLease(nowMs = 1_200L))
+
+        val exp = ctrl.acquireAutomationLease(ttlMs = 180_000L, nowMs = 2_000L)
+        assertEquals(182_000L, exp)
+        assertTrue(ctrl.hasActiveCommandLease(nowMs = 120_000L))
+        assertFalse(ctrl.shouldHoldWifiLock(nowMs = 120_000L))
+        assertEquals(62_000L, ctrl.automationLeaseRemainingMs(nowMs = 120_000L))
+        ctrl.releaseAutomationLease()
+        assertFalse(ctrl.hasActiveCommandLease(nowMs = 120_000L))
+    }
+
+    @Test
+    fun `orderInteractiveWindows preserves centered, bottom-center, and focused small dialogs over PiP heuristic`() {
+        val displayW = 1220
+        val displayH = 2712
+        val mainApp = AgentAccessibilityService.Companion.WindowRankInfo(
+            type = AccessibilityWindowInfo.TYPE_APPLICATION,
+            layer = 1,
+            isFocused = false,
+            isActive = false,
+            isInPictureInPicture = false,
+            packageName = "com.instagram.android",
+            left = 0, top = 0, right = 1220, bottom = 2712,
+        )
+        val smallCenteredModal = mainApp.copy(layer = 6, left = 260, top = 1100, right = 960, bottom = 1600)
+        val bottomCenterModal = mainApp.copy(layer = 7, left = 250, top = 2100, right = 970, bottom = 2500)
+        val focusedCornerDialog = mainApp.copy(layer = 8, isFocused = true, left = 793, top = 1848, right = 1172, bottom = 2522)
+
+        assertFalse(AgentAccessibilityService.isLikelyPipWindow(smallCenteredModal, displayW, displayH))
+        assertFalse(AgentAccessibilityService.isLikelyPipWindow(bottomCenterModal, displayW, displayH))
+        assertFalse(AgentAccessibilityService.isLikelyPipWindow(focusedCornerDialog, displayW, displayH))
+
+        val ordered = AgentAccessibilityService.orderInteractiveWindows(
+            listOf(mainApp, smallCenteredModal, bottomCenterModal, focusedCornerDialog),
+            displayW,
+            displayH,
+        )
+        assertEquals(listOf(3, 2, 1, 0), ordered)
+    }
+
+    @Test
+    fun `automation_lease command acquires, checks status, renews, releases, and rejects invalid actions`() {
+        assertTrue(AgentCommand.CMD_AUTOMATION_LEASE in AgentCommand.SERVICE_FREE_COMMANDS)
+        assertFalse(AgentWsClient.requiresMutationMutex(AgentCommand.CMD_AUTOMATION_LEASE))
+
+        val acquired = AgentCommand.execute(JSONObject("""{"id":1,"cmd":"automation_lease","action":"acquire","ttl_ms":180000}"""))
+        assertTrue(acquired.getBoolean("ok"))
+        assertTrue(acquired.getJSONObject("result").getBoolean("active"))
+        assertTrue(AgentForegroundService.hasActiveAutomationLeaseGlobal())
+
+        val status = AgentCommand.execute(JSONObject("""{"id":2,"cmd":"automation_lease","action":"status"}"""))
+        assertTrue(status.getJSONObject("result").getBoolean("active"))
+        assertTrue(status.getJSONObject("result").getLong("remaining_ms") > 60_000L)
+
+        val renewed = AgentCommand.execute(JSONObject("""{"id":3,"cmd":"automation_lease","action":"renew","ttl_ms":240000}"""))
+        assertEquals(240_000L, renewed.getJSONObject("result").getLong("ttl_ms"))
+
+        val bad = AgentCommand.execute(JSONObject("""{"id":4,"cmd":"automation_lease","action":"bogus"}"""))
+        assertFalse(bad.getBoolean("ok"))
+
+        val released = AgentCommand.execute(JSONObject("""{"id":5,"cmd":"automation_lease","action":"release"}"""))
+        assertTrue(released.getBoolean("ok"))
+        assertFalse(released.getJSONObject("result").getBoolean("active"))
+        assertFalse(AgentForegroundService.hasActiveAutomationLeaseGlobal())
+    }
+
+    @Test
+    fun `AnnotatedScreenshotHelper emits Threads focusable Profile tab and deep nodes beyond depth 20`() {
+        fun tabWithDesc(resId: String, desc: String, left: Int, right: Int) =
+            AnnotatedScreenshotHelper.NodeInput(
+                packageName = "com.instagram.barcelona",
+                className = "android.view.View",
+                resourceId = resId,
+                text = "",
+                contentDesc = "",
+                left = left, top = 2402, right = right, bottom = 2570,
+                clickable = false, editable = false, focused = false, isPassword = false, focusable = true,
+                children = listOf(
+                    AnnotatedScreenshotHelper.NodeInput(
+                        packageName = "com.instagram.barcelona",
+                        className = "android.view.View",
+                        resourceId = "",
+                        text = "",
+                        contentDesc = desc,
+                        left = left + 77, top = 2450, right = right - 77, bottom = 2522,
+                        clickable = false, editable = false, focused = false, isPassword = false, focusable = false,
+                    )
+                ),
+            )
+
+        val profileTab = AnnotatedScreenshotHelper.NodeInput(
+            packageName = "com.instagram.barcelona",
+            className = "android.view.View",
+            resourceId = "barcelona_tab_profile",
+            text = "",
+            contentDesc = "",
+            left = 947, top = 2402, right = 1172, bottom = 2570,
+            clickable = false, editable = false, focused = false, isPassword = false, focusable = true,
+            children = listOf(
+                AnnotatedScreenshotHelper.NodeInput(
+                    packageName = "com.instagram.barcelona",
+                    className = "android.view.View",
+                    resourceId = "",
+                    text = "",
+                    contentDesc = "",
+                    left = 988, top = 2414, right = 1132, bottom = 2558,
+                    clickable = false, editable = false, focused = false, isPassword = false, focusable = false,
+                )
+            ),
+        )
+
+        var deepNode = AnnotatedScreenshotHelper.NodeInput(
+            packageName = "com.instagram.barcelona",
+            className = "android.widget.Button",
+            resourceId = "",
+            text = "",
+            contentDesc = "yoomamat",
+            left = 180, top = 452, right = 412, bottom = 596,
+            clickable = true, editable = false, focused = false, isPassword = false,
+        )
+        repeat(22) {
+            deepNode = AnnotatedScreenshotHelper.NodeInput(
+                packageName = "com.instagram.barcelona",
+                className = "android.widget.FrameLayout",
+                resourceId = "",
+                text = "",
+                contentDesc = "",
+                left = 0, top = 0, right = 1220, bottom = 2712,
+                clickable = false, editable = false, focused = false, isPassword = false,
+                children = listOf(deepNode),
+            )
+        }
+
+        val bar = AnnotatedScreenshotHelper.NodeInput(
+            packageName = "com.instagram.barcelona",
+            className = "android.view.View",
+            resourceId = "tabs_bottom_bar",
+            text = "",
+            contentDesc = "",
+            left = 0, top = 2402, right = 1220, bottom = 2570,
+            clickable = false, editable = false, focused = false, isPassword = false,
+            children = listOf(
+                tabWithDesc("barcelona_tab_main_feed", "Feed", 48, 272),
+                tabWithDesc("barcelona_tab_messaging", "Messages", 272, 497),
+                tabWithDesc("barcelona_tab_create", "Create", 497, 722),
+                tabWithDesc("barcelona_tab_activity_feed", "Activity", 722, 947),
+                profileTab,
+            ),
+        )
+
+        val elements = AnnotatedScreenshotHelper.collectElementsFromInputs(listOf(bar, deepNode))
+        val labels = elements.map { it.text }
+        assertTrue("expected Feed, got $labels", "Feed" in labels)
+        assertTrue("expected Messages, got $labels", "Messages" in labels)
+        assertTrue("expected Create, got $labels", "Create" in labels)
+        assertTrue("expected Activity, got $labels", "Activity" in labels)
+        val profile = elements.firstOrNull { it.resourceId == "barcelona_tab_profile" }
+        assertNotNull("expected barcelona_tab_profile element, got $elements", profile)
+        assertEquals(1059, profile!!.centerX)
+        assertEquals(2486, profile.centerY)
+        assertTrue("expected deep node at depth 22, got $labels", "yoomamat" in labels)
     }
 }

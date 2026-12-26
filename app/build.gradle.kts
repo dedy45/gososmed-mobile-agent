@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 77 = 1.2.25-dev.1 (DEV) — per-app hiding guardrails & A11y merge, PiP window filter, startup recovery, watcher state machine, a11y_paused_by_hiding telemetry, and shopee/x platform parity.
-        versionCode = 77
-        versionName = "1.2.25-dev.1"
+        // versionCode 78 = 1.2.25-dev.2 (DEV) — edge-anchored PiP guard, safe startup recovery, automation_lease TTL, no social restart while WS connected, and Threads Profile dock tab fix.
+        versionCode = 78
+        versionName = "1.2.25-dev.2"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.
