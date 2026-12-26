@@ -145,6 +145,8 @@ class AgentForegroundService : Service() {
 
     fun isPowerLeaseActive(): Boolean = powerLease.isActive()
 
+    fun hasActiveAutomationLease(): Boolean = powerLease.hasActiveCommandLease()
+
     fun isWifiLockHeld(): Boolean = synchronized(powerLockGuard) { wifiLock?.isHeld == true }
 
     override fun onCreate() {
@@ -210,6 +212,8 @@ class AgentForegroundService : Service() {
             powerLease.setServerModePinned(prefs().getBoolean("server_mode", false))
             AdbPairingController.bootstrap(this)
             com.gososmed.agent.headless.DisplayPowerManager.ensureJarDeployed(this)
+            com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+                .recoverStaleHiddenStateOnStartupAsync()
             startWsFromPrefs()
             startWatchdog()
             reconcilePowerLocks()
@@ -319,7 +323,9 @@ class AgentForegroundService : Service() {
                 // 1) Auto-reconnect ADB bila pernah paired tapi terputus (server mode tanpa kabel)
                 AdbPairingController.maybeAutoReconnect(3500L)
 
-                // 2) Reconcile aksesibilitas dari OS settings
+                // 2) Reconcile aksesibilitas dari OS settings & pulihkan state hiding yang tertinggal
+                com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+                    .recoverStaleHiddenStateOnStartupAsync()
                 AgentAccessibilityService.reconcileFromSettings(applicationContext)
 
                 // 3) Update notifikasi live & rekonsiliasi power lock

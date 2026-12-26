@@ -286,6 +286,80 @@ class AgentAccessibilityService : AccessibilityService() {
             return bound && svc.rootInActiveWindow != null
         }
 
+        internal data class WindowRankInfo(
+            val type: Int,
+            val layer: Int,
+            val isFocused: Boolean,
+            val isActive: Boolean,
+            val isInPictureInPicture: Boolean,
+            val packageName: String,
+            val left: Int,
+            val top: Int,
+            val right: Int,
+            val bottom: Int
+        ) {
+            val width: Int get() = (right - left).coerceAtLeast(0)
+            val height: Int get() = (bottom - top).coerceAtLeast(0)
+            val area: Long get() = width.toLong() * height.toLong()
+        }
+
+        internal fun isLikelyPipWindow(
+            info: WindowRankInfo,
+            displayWidth: Int,
+            displayHeight: Int
+        ): Boolean {
+            if (info.isInPictureInPicture) return true
+            if (info.type != AccessibilityWindowInfo.TYPE_APPLICATION) return false
+            if (displayWidth <= 0 || displayHeight <= 0) return false
+            val screenArea = displayWidth.toLong() * displayHeight.toLong()
+            if (screenArea <= 0L || info.area <= 0L) return false
+            val ratio = info.area.toDouble() / screenArea.toDouble()
+            return ratio < 0.25 &&
+                info.width < (displayWidth * 0.60).toInt() &&
+                info.height < (displayHeight * 0.55).toInt()
+        }
+
+        /**
+         * Mengurutkan window interaktif dan membuang PiP ketika ada minimal satu
+         * window TYPE_APPLICATION non-PiP agar PiP tidak membajak top root, dumpXml,
+         * currentPackage, waitForNodeDetailed, maupun annotatedScreenshot.
+         */
+        internal fun orderInteractiveWindows(
+            windows: List<WindowRankInfo>,
+            displayWidth: Int,
+            displayHeight: Int
+        ): List<Int> {
+            val indexed = windows.withIndex().toList()
+            val primaryApp = indexed
+                .filter { (_, w) ->
+                    w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        !isLikelyPipWindow(w, displayWidth, displayHeight)
+                }
+                .sortedByDescending { it.value.layer }
+            val pipApp = indexed
+                .filter { (_, w) ->
+                    w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        isLikelyPipWindow(w, displayWidth, displayHeight)
+                }
+                .sortedByDescending { it.value.layer }
+            val otherWindows = indexed
+                .filter { (_, w) -> w.type != AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedByDescending { it.value.layer }
+            val selectedApp = if (primaryApp.isNotEmpty()) primaryApp else pipApp
+            return (selectedApp + otherWindows).map { it.index }
+        }
+
+        internal fun applyHidingTelemetry(target: JSONObject, ctx: Context?) {
+            val manager = try {
+                com.gososmed.agent.hiding.DynamicHidingManager.getInstance(ctx)
+            } catch (_: Throwable) {
+                null
+            }
+            target.put("a11y_paused_by_hiding", hidingPausedByStealth || (manager?.a11yPausedByHiding == true))
+            target.put("hiding_has_saved_keys", manager?.hasSavedKeys() == true)
+            target.put("hiding_last_error", manager?.lastHidingError.orEmpty())
+        }
+
         /**
          * v0.9.11 — Snapshot kesehatan semua subsistem, dikirim ke server di
          * setiap heartbeat agar dasbor menampilkan status real-time.
@@ -314,6 +388,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 put("adb_paired", shellStatus.paired)
                 put("adb_port", shellStatus.port)
                 put("adb_error", shellStatus.error)
+                applyHidingTelemetry(this, appContext)
             }
         }
         /**
@@ -352,6 +427,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 put("can_screenshot", Build.VERSION.SDK_INT >= 30)
                 put("battery_unrestricted", effectiveCtx?.let { pm?.isIgnoringBatteryOptimizations(it.packageName) } == true)
                 put("screen_interactive", pm?.isInteractive == true)
+                applyHidingTelemetry(this, effectiveCtx)
             }
         }
 
@@ -752,6 +828,12 @@ class AgentAccessibilityService : AccessibilityService() {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to pin foreground service from a11y: ${t.message}")
         }
+        try {
+            com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+                .recoverStaleHiddenStateOnStartupAsync()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to recover stale hiding state on connect: ${t.message}")
+        }
         notifyStateChanged()
     }
 
@@ -825,6 +907,12 @@ class AgentAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacks(burstReadRunnable)
         bound = false
         instance = null
+        try {
+            com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+                .recoverStaleHiddenStateOnStartupAsync()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to recover stale hiding state on connect: ${t.message}")
+        }
         notifyStateChanged()
         // Auto-revive hanya bila pengguna memang mengaktifkan layanan ini.
         //
@@ -868,6 +956,12 @@ class AgentAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacks(burstReadRunnable)
         clearScreenshotCache()
         screenshotExecutor.shutdownNow()
+        try {
+            com.gososmed.agent.hiding.DynamicHidingManager.getInstance(applicationContext)
+                .recoverStaleHiddenStateOnStartupAsync()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to recover stale hiding state on connect: ${t.message}")
+        }
         notifyStateChanged()
         super.onDestroy()
     }
@@ -941,17 +1035,32 @@ class AgentAccessibilityService : AccessibilityService() {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         val windowList = try { windows } catch (_: Throwable) { null }
         if (!windowList.isNullOrEmpty()) {
-            // 1. Pisahkan jendela aplikasi dan jendela sistem.
-            // Jendela aplikasi (TikTok / Instagram) WAJIB dievaluasi paling depan!
-            val appWindows = windowList
-                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                .sortedByDescending { it.layer }
-            val otherWindows = windowList
-                .filter { it.type != AccessibilityWindowInfo.TYPE_APPLICATION }
-                .sortedByDescending { it.layer }
-
-            for (w in appWindows + otherWindows) {
-                val root = try { w.root } catch (_: Throwable) { null }
+            val (displayW, displayH) = try {
+                PhysicalDisplayMetrics.getRealSize(this)
+            } catch (_: Throwable) {
+                0 to 0
+            }
+            val descriptors = windowList.map { w ->
+                val b = Rect()
+                try { w.getBoundsInScreen(b) } catch (_: Throwable) {}
+                val isPip = try { w.isInPictureInPictureMode } catch (_: Throwable) { false }
+                val pkg = try { w.root?.packageName?.toString().orEmpty() } catch (_: Throwable) { "" }
+                WindowRankInfo(
+                    type = w.type,
+                    layer = w.layer,
+                    isFocused = w.isFocused,
+                    isActive = w.isActive,
+                    isInPictureInPicture = isPip,
+                    packageName = pkg,
+                    left = b.left,
+                    top = b.top,
+                    right = b.right,
+                    bottom = b.bottom
+                )
+            }
+            val orderedIndices = orderInteractiveWindows(descriptors, displayW, displayH)
+            for (idx in orderedIndices) {
+                val root = try { windowList[idx].root } catch (_: Throwable) { null }
                 if (root != null) {
                     roots.add(root)
                 }
@@ -1012,6 +1121,7 @@ class AgentAccessibilityService : AccessibilityService() {
             o.put("type", winTypeName(w.type))
             o.put("isFocused", w.isFocused)
             o.put("isActive", w.isActive)
+            o.put("isPip", try { w.isInPictureInPictureMode } catch (_: Throwable) { false })
             o.put("bounds", "[${b.left},${b.top}][${b.right},${b.bottom}]")
             o.put("title", w.title?.toString() ?: "")
             o.put("package", root?.packageName?.toString() ?: "")
@@ -1874,6 +1984,7 @@ class AgentAccessibilityService : AccessibilityService() {
             put("can_screenshot", Build.VERSION.SDK_INT >= 30)
             put("battery_unrestricted", pm?.isIgnoringBatteryOptimizations(packageName) == true)
             put("screen_interactive", pm?.isInteractive == true)
+            applyHidingTelemetry(this, this@AgentAccessibilityService)
         }
     }
 
@@ -1900,17 +2011,10 @@ class AgentAccessibilityService : AccessibilityService() {
 
         while (System.currentTimeMillis() < deadline) {
             var found: Pair<AccessibilityNodeInfo, Rect>? = null
-            val root = try { rootInActiveWindow } catch (_: Throwable) { null }
-            if (root != null) {
-                found = findMatchingNodeRecursive(root, targetText, targetDesc, targetResId, 0)
-            }
-            if (found == null) {
-                val winList = try { windows } catch (_: Throwable) { null } ?: emptyList()
-                for (w in winList) {
-                    val wRoot = try { w.root } catch (_: Throwable) { null } ?: continue
-                    found = findMatchingNodeRecursive(wRoot, targetText, targetDesc, targetResId, 0)
-                    if (found != null) break
-                }
+            val roots = getAllInteractiveRoots()
+            for (wRoot in roots) {
+                found = findMatchingNodeRecursive(wRoot, targetText, targetDesc, targetResId, 0)
+                if (found != null) break
             }
             if (found != null) {
                 val (node, rect) = found

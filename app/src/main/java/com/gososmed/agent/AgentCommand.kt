@@ -295,6 +295,12 @@ object AgentCommand {
         put("erased_count", if (ok) characters else 0)
     }
 
+    internal fun resolveA11yUnavailableReason(osEnabled: Boolean, pausedByHiding: Boolean): String = when {
+        pausedByHiding -> "a11y_paused_by_hiding: dijeda sementara oleh Anti-Deteksi Per-App"
+        osEnabled -> "a11y_dead: service terdaftar aktif di OS tapi prosesnya mati — perlu Off/On manual di Accessibility Settings"
+        else -> "a11y_disabled: service belum diaktifkan di Accessibility Settings"
+    }
+
     internal fun buildScreenshotResponse(id: Long, format: String, b64: String?, err: String?): JSONObject {
         val resp = JSONObject().put("id", id)
         if (b64 != null) {
@@ -387,12 +393,9 @@ object AgentCommand {
                 AgentAccessibilityService.osEnabled(it)
             } ?: false
             val health = AgentAccessibilityService.healthSnapshot()
+            val pausedByHiding = health.optBoolean("a11y_paused_by_hiding", false)
 
-            val reason = if (osEnabled) {
-                "a11y_dead: service terdaftar aktif di OS tapi prosesnya mati — perlu Off/On manual di Accessibility Settings"
-            } else {
-                "a11y_disabled: service belum diaktifkan di Accessibility Settings"
-            }
+            val reason = resolveA11yUnavailableReason(osEnabled = osEnabled, pausedByHiding = pausedByHiding)
 
             resp.put("ok", false)
                 .put("error", "accessibility service not connected/ready")

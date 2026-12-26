@@ -11,6 +11,36 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.25-dev.1] - 2026-12-26 (DEV)
+
+Prerelease dev (`versionCode = 77`, `versionName = "1.2.25-dev.1"`) di atas `v1.2.24` (`c8187bb`) untuk menuntaskan temuan F-01 hingga F-08 pada uji live HP fisik `2312DRA50G` (HyperOS `OS2.0`) dan memvalidasinya di emulator sebelum pengujian ulang pada HP fisik.
+
+### Perubahan Utama
+- **Guard paket otomasi & merge-safe A11y (F-01 / `DynamicHidingManager.kt`, `HidingUiController.kt`):**
+  - Melarang `Signal.ACCESSIBILITY` dan `Signal.WIRELESS_DEBUGGING` pada 7 paket target otomasi GoSosmed (`com.facebook.katana`, `com.instagram.android`, `com.instagram.barcelona`, `com.ss.android.ugc.trill`, `com.shopee.id`, `com.google.android.youtube`, `com.twitter.android`). `getConfig()` otomatis membersihkan dan menyimpan ulang config lama; `saveConfig()`, `reconcileWithConfig()`, dan `hideSignal()` menolak sinyal terlarang; dialog per-app menonaktifkan kedua checkbox tersebut disertai peringatan.
+  - `hideAccessibilitySignal()` dan `restoreAccessibilitySignal()` hanya menghapus dan menggabungkan kembali komponen GoSosmed (`parseA11yServices()`, `removeSelfA11yService()`, `mergeA11yServices()`), mempertahankan layanan A11y lain milik pengguna, dan hanya mematikan `accessibility_enabled` jika tidak ada layanan lain yang tersisa.
+- **Paket transien, restart aman, startup recovery, watcher, & race `reconcileAsync` (F-03, F-04, F-05, F-07 / `DynamicHidingManager.kt`, `PowerLeaseController.kt`, `AgentForegroundService.kt`, `AgentAccessibilityService.kt`):**
+  - Menambahkan 9 paket transien ke `TRANSIENT_SYSTEM_PACKAGES` (`com.google.android.providers.media.module`, `com.android.intentresolver`, `com.miui.securitycore`, `com.miui.gallery`, `com.google.android.apps.photos`, `com.google.android.documentsui`, `com.android.documentsui`, `com.miui.notification`, `com.miui.powerkeeper`).
+  - `executeRestartCommands()` memakai `am force-stop --user 0` serta `am start --user 0 -n` dan memeriksa `exitCode`, `stdout`, maupun `stderr`. `shouldRestartForLaunch()` melewati restart saat kembali dari paket transien atau saat lease otomasi aktif (`PowerLeaseController.hasActiveCommandLease()`, tidak terpicu oleh `serverModePinned` saat idle).
+  - `recoverStaleHiddenStateOnStartup()` memulihkan kunci A11y tersimpan di disk secara idempoten (atau menyambungkan ulang watcher jika aplikasi terdepan masih menyembunyikan A11y). `startWatchdog()` diselaraskan memakai `recoverStaleHiddenStateOnStartupAsync()` agar terserialisasi `reconcileMutex`.
+  - `evaluateWatcherPoll()` memperbarui `protectedPackage` dan `startedAtMs` saat berpindah antar dua aplikasi terlindung dan memulihkan A11y setelah 5 kegagalan `dumpsys` berturut-turut.
+  - `reconcileAsyncJob()` memeriksa dan memperbarui `lastObservedPackage` hanya di dalam `reconcileMutex` dan setelah `reconcileWithConfig()` berhasil.
+- **Filter jendela PiP (F-02 / `AgentAccessibilityService.kt`):** Menambahkan `WindowRankInfo`, `isLikelyPipWindow()`, dan `orderInteractiveWindows()` (cek `isInPictureInPictureMode` + heuristik ukuran konservatif) pada `getAllInteractiveRoots()` dan `waitForNodeDetailed()`, serta field diagnostik `isPip` di `dumpWindows()`.
+- **Diagnostik jeda A11y & paritas platform (F-06, F-08 / `AgentCommand.kt`, `AgentAccessibilityService.kt`, `DeviceTelemetryHelper.kt`, `AgentWsClient.kt`):**
+  - Mengembalikan `a11y_paused_by_hiding: dijeda sementara oleh Anti-Deteksi Per-App` saat `svc == null` akibat jeda hiding (bukan `a11y_disabled`).
+  - Menambahkan field opsional `a11y_paused_by_hiding`, `hiding_has_saved_keys`, dan `hiding_last_error` pada `healthSnapshot()`, `capabilitiesSnapshot()`, dan `capabilitiesJson()`.
+  - Memusatkan `SOCIAL_PLATFORM_PACKAGES` di `DeviceTelemetryHelper` (menambahkan `shopee` = `com.shopee.id` dan `x` = `com.twitter.android` serta `isShopeeInstalled` / `isXInstalled` pada `TelemetrySnapshot`) dan memakainya ulang di `AgentWsClient.installedSocialPlatforms()`.
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test, Build, & Lint:** `gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain` lulus (`SUITES=48 TESTS=379 FAILURES=0 ERRORS=0 SKIPPED=0`, `0` error `lintVitalRelease`), bertambah 12 tes baru dibanding baseline `v1.2.24` (`367`).
+- **Uji Live MuMuPlayer (`127.0.0.1:16384`, `SM-A156E`, Android 15 / API 35, `900×1600 @ 320dpi`):**
+  - `sanitizeConfig()` membersihkan `com.shopee.id` dan memangkas `ACCESSIBILITY` + `WIRELESS_DEBUGGING` dari `com.instagram.barcelona` di disk; dialog per-app menampilkan kedua checkbox terkunci beserta banner peringatan.
+  - Merge-safe startup recovery dan hide/restore live dengan layanan A11y kedua nyata (`app.lawnchair/app.lawnchair.LawnchairAccessibilityService`) lulus penuh: `app.lawnchair` tetap aktif (`accessibility_enabled = 1`) saat `com.android.settings` membuka jeda `com.gososmed.agent`, `cmd=package` mengembalikan `a11y_paused_by_hiding` (`hiding_has_saved_keys = true`), restart `--user 0` berhasil, dan watcher memulihkan kedua layanan (`allOk=true`) saat kembali ke Home.
+  - `dumpWindows` melaporkan `"isPip":false`, `annotatedScreenshot` `ok:true`, `waitForNode` (`Setup`) `found:true` dalam `12ms`, dan `health`/`capabilities` menyertakan ketiga field telemetri baru.
+- **Batas Belum Terverifikasi (wajib tetap `-dev`):**
+  - MuMuPlayer tidak memasang APK sosial media, sehingga PiP YouTube nyata (F-02), dump node tab ke-5 `Profile` Threads `460.0.0.49.74` (F-09), dan emisi live `shopee`/`x` pada `installed_platforms` (F-08) belum teruji.
+  - Photo picker MIUI/HyperOS, Splash Screen HyperOS `OS2.0`, dan jeda `ACCESSIBILITY` pada aplikasi perbankan nyata di HP fisik `2312DRA50G` menunggu uji langsung dengan APK `v1.2.25-dev.1`.
+
 ## [1.2.24] - 2026-12-26 (STABLE)
 
 Rilis produksi stabil (`versionCode = 76`, `versionName = "1.2.24"`) yang mempromosikan seluruh perbaikan teruji dari kanal `v1.2.24-dev.1` hingga `v1.2.24-dev.6`.

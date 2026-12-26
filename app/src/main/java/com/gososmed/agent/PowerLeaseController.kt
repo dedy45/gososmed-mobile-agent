@@ -57,6 +57,10 @@ class PowerLeaseController(
         }
     }
 
+    fun hasActiveCommandLease(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        activeOperations > 0 || nowMs < leaseExpiresAtMs
+    }
+
     fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
         shouldHoldCpuLock(nowMs) || shouldHoldWifiLock(nowMs)
     }

@@ -678,26 +678,15 @@ class AgentWsClient(
      * dikirim.
      */
     private fun installedSocialPlatforms(): org.json.JSONArray {
-        val known = linkedMapOf(
-            "instagram" to listOf("com.instagram.android"),
-            "tiktok" to listOf("com.ss.android.ugc.trill", "com.zhiliaoapp.musically"),
-            "youtube" to listOf("com.google.android.youtube"),
-            "facebook" to listOf("com.facebook.katana"),
-            "threads" to listOf("com.instagram.barcelona"),
-        )
-        val out = org.json.JSONArray()
-        for ((platform, pkgs) in known) {
-            val installed = pkgs.any { pkg ->
-                try {
-                    context.packageManager.getPackageInfo(pkg, 0)
-                    true
-                } catch (e: Exception) {
-                    false
-                }
+        val platforms = DeviceTelemetryHelper.detectInstalledPlatforms { pkg ->
+            try {
+                context.packageManager.getPackageInfo(pkg, 0)
+                true
+            } catch (_: Exception) {
+                false
             }
-            if (installed) out.put(platform)
         }
-        return out
+        return org.json.JSONArray(platforms)
     }
 
     private fun handleReject(reason: String) {

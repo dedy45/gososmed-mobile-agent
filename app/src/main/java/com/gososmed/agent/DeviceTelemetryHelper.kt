@@ -39,6 +39,8 @@ object DeviceTelemetryHelper {
         val isFacebookInstalled: Boolean,
         val isThreadsInstalled: Boolean,
         val isYoutubeInstalled: Boolean,
+        val isShopeeInstalled: Boolean = false,
+        val isXInstalled: Boolean = false,
         val agentPssKb: Int = -1,
         val agentJavaHeapMb: Int = -1,
         val systemRamUsedBytes: Long = -1L,
@@ -164,6 +166,8 @@ object DeviceTelemetryHelper {
             isFacebookInstalled = apps.facebook,
             isThreadsInstalled = apps.threads,
             isYoutubeInstalled = apps.youtube,
+            isShopeeInstalled = apps.shopee,
+            isXInstalled = apps.x,
             agentPssKb = agentPssKb,
             agentJavaHeapMb = agentJavaHeapMb,
             systemRamUsedBytes = sysUsedBytes,
@@ -198,13 +202,30 @@ object DeviceTelemetryHelper {
         }
     }
 
+    val SOCIAL_PLATFORM_PACKAGES: Map<String, List<String>> = linkedMapOf(
+        "instagram" to listOf("com.instagram.android"),
+        "tiktok" to listOf("com.ss.android.ugc.trill", "com.zhiliaoapp.musically"),
+        "youtube" to listOf("com.google.android.youtube"),
+        "facebook" to listOf("com.facebook.katana"),
+        "threads" to listOf("com.instagram.barcelona"),
+        "shopee" to listOf("com.shopee.id"),
+        "x" to listOf("com.twitter.android"),
+    )
+
+    internal fun detectInstalledPlatforms(isInstalled: (String) -> Boolean): List<String> =
+        SOCIAL_PLATFORM_PACKAGES.entries
+            .filter { (_, pkgs) -> pkgs.any(isInstalled) }
+            .map { it.key }
+
     private data class InstalledAppsCache(
         val fetchedAtMs: Long,
         val tiktok: Boolean,
         val instagram: Boolean,
         val facebook: Boolean,
         val threads: Boolean,
-        val youtube: Boolean
+        val youtube: Boolean,
+        val shopee: Boolean,
+        val x: Boolean
     )
 
     private const val INSTALLED_APPS_CACHE_TTL_MS = 60_000L
@@ -223,13 +244,16 @@ object DeviceTelemetryHelper {
         } catch (_: PackageManager.NameNotFoundException) {
             false
         }
+        val installed = detectInstalledPlatforms(::isPkgInstalled).toSet()
         return InstalledAppsCache(
             fetchedAtMs = now,
-            tiktok = isPkgInstalled("com.ss.android.ugc.trill"),
-            instagram = isPkgInstalled("com.instagram.android"),
-            facebook = isPkgInstalled("com.facebook.katana"),
-            threads = isPkgInstalled("com.instagram.barcelona"),
-            youtube = isPkgInstalled("com.google.android.youtube")
+            tiktok = "tiktok" in installed,
+            instagram = "instagram" in installed,
+            facebook = "facebook" in installed,
+            threads = "threads" in installed,
+            youtube = "youtube" in installed,
+            shopee = "shopee" in installed,
+            x = "x" in installed
         ).also { installedAppsCache = it }
     }
 }

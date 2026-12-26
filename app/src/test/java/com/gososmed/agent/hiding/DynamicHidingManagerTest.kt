@@ -1,8 +1,11 @@
 package com.gososmed.agent.hiding
 
+import com.gososmed.agent.AgentAccessibilityService
 import com.gososmed.agent.privileged.PrivilegedShell
 import com.gososmed.agent.privileged.ShellResult
 import com.gososmed.agent.privileged.ShellStatus
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -12,9 +15,18 @@ import org.junit.Test
 
 class DynamicHidingManagerTest {
 
+    @After
+    fun tearDown() {
+        AgentAccessibilityService.hidingPausedByStealth = false
+        DynamicHidingManager.installForTest(null)
+    }
+
     private class MockShell : PrivilegedShell {
         val executedCommands = mutableListOf<String>()
         var denySecureSettingsWrite: Boolean = false
+        var dumpsysOutput: String = "    topResumedActivity=ActivityRecord{123 u0 com.miui.home/.launcher.Launcher t1}"
+        var dumpsysOk: Boolean = true
+        var amStartResult: ShellResult = ShellResult(ok = true, exitCode = 0, stdout = "Starting: Intent { cmp=com.bca/.Main }", stderr = "")
         val currentSettings = mutableMapOf<String, String>(
             "global/development_settings_enabled" to "1",
             "global/adb_enabled" to "1",
@@ -28,6 +40,12 @@ class DynamicHidingManagerTest {
         override fun exec(command: String, timeoutMs: Long): ShellResult {
             executedCommands.add(command)
             val trimmed = command.trim()
+            if (trimmed.startsWith("dumpsys activity activities")) {
+                return ShellResult(ok = dumpsysOk, exitCode = if (dumpsysOk) 0 else 1, stdout = if (dumpsysOk) dumpsysOutput else "", stderr = "")
+            }
+            if (trimmed.startsWith("am start ")) {
+                return amStartResult
+            }
             if (trimmed.startsWith("settings get ")) {
                 val parts = trimmed.substring("settings get ".length).split(" ")
                 val key = "${parts[0]}/${parts[1]}"
@@ -340,5 +358,217 @@ class DynamicHidingManagerTest {
         assertEquals("1", mockShell.currentSettings["global/development_settings_enabled"])
         assertEquals("", manager.lastHidingError)
         assertFalse(manager.isWriteBlockedByCooldown())
+    }
+
+    @Test
+    fun `automation target packages strip ACCESSIBILITY and WIRELESS_DEBUGGING and stay blocked on direct hide`() {
+        val expectedTargets = setOf(
+            "com.facebook.katana",
+            "com.instagram.android",
+            "com.instagram.barcelona",
+            "com.ss.android.ugc.trill",
+            "com.shopee.id",
+            "com.google.android.youtube",
+            "com.twitter.android",
+        )
+        assertTrue(expectedTargets.all { it in DynamicHidingManager.AUTOMATION_TARGET_PACKAGES })
+        assertTrue(expectedTargets.none { it in DynamicHidingManager.DEFAULT_PROTECTED_PACKAGES })
+
+        val dirtyRules = mapOf(
+            "com.instagram.barcelona" to setOf(
+                Signal.DEVELOPER_OPTIONS,
+                Signal.USB_DEBUGGING,
+                Signal.WIRELESS_DEBUGGING,
+                Signal.ACCESSIBILITY,
+            ),
+            "com.shopee.id" to setOf(Signal.ACCESSIBILITY, Signal.WIRELESS_DEBUGGING),
+            "com.bca" to setOf(Signal.DEVELOPER_OPTIONS, Signal.ACCESSIBILITY),
+        )
+        val cfgStore = MemoryHidingConfigStore(HidingConfig(masterEnabled = true, rules = dirtyRules))
+        val mockShell = MockShell()
+        val manager = DynamicHidingManager(store = MemoryHidingStore(), configStore = cfgStore, shellProvider = { mockShell })
+
+        val loaded = manager.getConfig()
+        assertEquals(setOf(Signal.DEVELOPER_OPTIONS, Signal.USB_DEBUGGING), loaded.signalsFor("com.instagram.barcelona"))
+        assertNull(loaded.signalsFor("com.shopee.id"))
+        assertEquals(setOf(Signal.DEVELOPER_OPTIONS, Signal.ACCESSIBILITY), loaded.signalsFor("com.bca"))
+        assertEquals(loaded, cfgStore.load(DynamicHidingManager.defaultConfig()))
+
+        assertFalse(manager.hideSignal(Signal.ACCESSIBILITY, mockShell, targetPackage = "com.instagram.barcelona"))
+        assertFalse(manager.hideSignal(Signal.WIRELESS_DEBUGGING, mockShell, targetPackage = "com.facebook.katana"))
+        assertTrue(mockShell.executedCommands.isEmpty())
+        assertFalse(manager.a11yPausedByHiding)
+    }
+
+    @Test
+    fun `hide and restore ACCESSIBILITY preserve other user accessibility services and keep accessibility_enabled on`() {
+        val otherSvc = "com.other.helper/.HelperService"
+        val mockShell = MockShell().apply {
+            currentSettings["secure/enabled_accessibility_services"] = "$otherSvc:${DynamicHidingManager.SELF_A11Y_COMPONENT}"
+        }
+        val store = MemoryHidingStore()
+        val manager = DynamicHidingManager(store = store, shellProvider = { mockShell })
+
+        assertTrue(manager.hideSignal(Signal.ACCESSIBILITY, mockShell, targetPackage = "com.bca"))
+        assertEquals(otherSvc, mockShell.currentSettings["secure/enabled_accessibility_services"])
+        assertEquals("1", mockShell.currentSettings["secure/accessibility_enabled"])
+        assertEquals(DynamicHidingManager.SELF_A11Y_COMPONENT, store.getOriginal("secure/enabled_accessibility_services"))
+        assertNull(store.getOriginal("secure/accessibility_enabled"))
+
+        // Simulate user enabling a second third-party service while paused.
+        val addedSvc = "com.third.tool/.ToolService"
+        mockShell.currentSettings["secure/enabled_accessibility_services"] = "$otherSvc:$addedSvc"
+
+        assertTrue(manager.restoreSignal(Signal.ACCESSIBILITY, mockShell))
+        assertEquals(
+            "$otherSvc:$addedSvc:${DynamicHidingManager.SELF_A11Y_COMPONENT}",
+            mockShell.currentSettings["secure/enabled_accessibility_services"],
+        )
+        assertEquals("1", mockShell.currentSettings["secure/accessibility_enabled"])
+        assertFalse(manager.a11yPausedByHiding)
+        assertTrue(store.getAllSavedKeys().isEmpty())
+    }
+
+    @Test
+    fun `transient system packages include pickers, galleries, intentresolver, and MIUI helpers`() {
+        val required = listOf(
+            "com.google.android.providers.media.module",
+            "com.android.intentresolver",
+            "com.miui.securitycore",
+            "com.miui.gallery",
+            "com.google.android.apps.photos",
+            "com.google.android.documentsui",
+            "com.android.documentsui",
+            "com.miui.notification",
+            "com.miui.powerkeeper",
+        )
+        for (pkg in required) {
+            assertTrue("expected transient package: $pkg", DynamicHidingManager.isTransientSystemPackage(pkg))
+        }
+        assertFalse(DynamicHidingManager.isTransientSystemPackage("com.bca"))
+        assertFalse(DynamicHidingManager.isTransientSystemPackage("com.instagram.android"))
+    }
+
+    @Test
+    fun `executeRestartCommands uses user 0 and fails when stderr reports error`() {
+        val mockShell = MockShell().apply {
+            amStartResult = ShellResult(ok = true, exitCode = 0, stdout = "", stderr = "Error type 3: Activity class does not exist")
+        }
+        val manager = DynamicHidingManager(shellProvider = { mockShell })
+        val slept = mutableListOf<Long>()
+
+        val ok = manager.executeRestartCommands("com.bca", "com.bca/.Main", mockShell, sleepMs = { slept.add(it) })
+        assertFalse(ok)
+        assertEquals(listOf("am force-stop --user 0 com.bca", "am start --user 0 -n com.bca/.Main"), mockShell.executedCommands)
+        assertEquals(listOf(200L), slept)
+
+        mockShell.executedCommands.clear()
+        mockShell.amStartResult = ShellResult(ok = true, exitCode = 0, stdout = "Starting: Intent { cmp=com.bca/.Main }", stderr = "")
+        assertTrue(manager.executeRestartCommands("com.bca", "com.bca/.Main", mockShell, sleepMs = {}))
+    }
+
+    @Test
+    fun `shouldRestartForLaunch skips when returning from transient picker or while automation lease is active`() {
+        var leaseActive = false
+        val mockShell = MockShell()
+        val manager = DynamicHidingManager(
+            store = MemoryHidingStore(),
+            shellProvider = { mockShell },
+            isAutomationLeaseActive = { leaseActive },
+        )
+
+        assertTrue(manager.shouldRestartForLaunch("com.bca", anyHidden = true, shellAvailable = true, hasContext = true))
+        leaseActive = true
+        assertFalse(manager.shouldRestartForLaunch("com.bca", anyHidden = true, shellAvailable = true, hasContext = true))
+
+        leaseActive = false
+        manager.hideSignal(Signal.DEVELOPER_OPTIONS, mockShell, targetPackage = "com.bca")
+        manager.reconcileWithConfig("com.google.android.providers.media.module", shell = mockShell, startWatcherIfA11yHidden = false)
+        assertFalse(manager.shouldRestartForLaunch("com.bca", anyHidden = true, shellAvailable = true, hasContext = true))
+    }
+
+    @Test
+    fun `recoverStaleHiddenStateOnStartup restores A11y unless top app still hides A11y`() {
+        val mockShell = MockShell().apply {
+            currentSettings["secure/enabled_accessibility_services"] = ""
+            currentSettings["secure/accessibility_enabled"] = "0"
+            dumpsysOutput = "    topResumedActivity=ActivityRecord{12 u0 com.bca/.Main t2}"
+        }
+        val store = MemoryHidingStore().apply {
+            saveOriginal("secure/enabled_accessibility_services", DynamicHidingManager.SELF_A11Y_COMPONENT)
+            saveOriginal("secure/accessibility_enabled", "1")
+        }
+        val cfgStore = MemoryHidingConfigStore(
+            HidingConfig(masterEnabled = true, rules = mapOf("com.bca" to setOf(Signal.ACCESSIBILITY)))
+        )
+        val manager = DynamicHidingManager(store = store, configStore = cfgStore, shellProvider = { mockShell })
+
+        assertFalse(manager.recoverStaleHiddenStateOnStartup(mockShell, startWatcherIfStillProtected = false))
+        assertTrue(manager.a11yPausedByHiding)
+        assertEquals("0", mockShell.currentSettings["secure/accessibility_enabled"])
+
+        mockShell.dumpsysOutput = "    topResumedActivity=ActivityRecord{13 u0 com.miui.home/.Launcher t1}"
+        assertTrue(manager.recoverStaleHiddenStateOnStartup(mockShell, startWatcherIfStillProtected = false))
+        assertFalse(manager.a11yPausedByHiding)
+        assertEquals(DynamicHidingManager.SELF_A11Y_COMPONENT, mockShell.currentSettings["secure/enabled_accessibility_services"])
+        assertEquals("1", mockShell.currentSettings["secure/accessibility_enabled"])
+        assertTrue(store.getAllSavedKeys().isEmpty())
+    }
+
+    @Test
+    fun `evaluateWatcherPoll updates state across protected apps and restores after consecutive dump failures`() {
+        val cfg = HidingConfig(
+            masterEnabled = true,
+            rules = mapOf(
+                "com.bank.a" to setOf(Signal.ACCESSIBILITY),
+                "com.bank.b" to setOf(Signal.ACCESSIBILITY),
+            ),
+        )
+        val manager = DynamicHidingManager()
+        val initial = DynamicHidingManager.WatcherState("com.bank.a", startedAtMs = 1_000L, consecutiveDumpFailures = 2)
+
+        val switched = manager.evaluateWatcherPoll(initial, "com.bank.b", dumpOk = true, config = cfg, nowMs = 5_000L)
+        assertTrue(switched is DynamicHidingManager.WatcherAction.Continue)
+        val next = (switched as DynamicHidingManager.WatcherAction.Continue).nextState
+        assertEquals("com.bank.b", next.protectedPackage)
+        assertEquals(5_000L, next.startedAtMs)
+        assertEquals(0, next.consecutiveDumpFailures)
+
+        var failing = next
+        for (attempt in 1 until DynamicHidingManager.MAX_CONSECUTIVE_DUMP_FAILURES) {
+            val res = manager.evaluateWatcherPoll(failing, observedPackage = null, dumpOk = false, config = cfg, nowMs = 5_000L + attempt * 1_500L)
+            assertTrue("attempt $attempt should continue", res is DynamicHidingManager.WatcherAction.Continue)
+            failing = (res as DynamicHidingManager.WatcherAction.Continue).nextState
+            assertEquals(attempt, failing.consecutiveDumpFailures)
+        }
+        val finalFail = manager.evaluateWatcherPoll(failing, observedPackage = null, dumpOk = false, config = cfg, nowMs = 20_000L)
+        assertTrue(finalFail is DynamicHidingManager.WatcherAction.Restore)
+    }
+
+    @Test
+    fun `reconcileAsync retries package after transient failure instead of caching lastObservedPackage`() = runBlocking {
+        var nowMs = 1_000L
+        val mockShell = MockShell().apply { denySecureSettingsWrite = true }
+        val store = MemoryHidingStore()
+        val cfgStore = MemoryHidingConfigStore(
+            HidingConfig(masterEnabled = true, rules = mapOf("com.bca" to setOf(Signal.DEVELOPER_OPTIONS)))
+        )
+        val manager = DynamicHidingManager(
+            store = store,
+            configStore = cfgStore,
+            shellProvider = { mockShell },
+            clockMs = { nowMs },
+        )
+
+        manager.reconcileAsyncJob("com.bca")?.join()
+        assertEquals("1", mockShell.currentSettings["global/development_settings_enabled"])
+        assertTrue(manager.isWriteBlockedByCooldown())
+
+        nowMs += DynamicHidingManager.WRITE_DENIED_COOLDOWN_MS
+        mockShell.denySecureSettingsWrite = false
+
+        manager.reconcileAsyncJob("com.bca")?.join()
+        assertEquals("0", mockShell.currentSettings["global/development_settings_enabled"])
+        assertEquals("", manager.lastHidingError)
     }
 }

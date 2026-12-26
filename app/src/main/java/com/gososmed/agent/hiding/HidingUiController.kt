@@ -200,19 +200,46 @@ object HidingUiController {
             "Wireless Debugging (bisa putus ADB)",
             "Aksesibilitas (jeda, pulih via ADB)",
         )
+        val disallowed = DynamicHidingManager.disallowedSignalsForPackage(entry.packageName)
         val cfg = manager.getConfig()
         val current = cfg.rules[entry.packageName].orEmpty()
-        val checked = BooleanArray(signals.size) { signals[it] in current }
+        val checkboxes = ArrayList<CheckBox>(signals.size)
+
+        val pad = (16 * context.resources.displayMetrics.density).toInt()
+        val smallPad = (6 * context.resources.displayMetrics.density).toInt()
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, smallPad, pad, smallPad)
+        }
+
+        if (disallowed.isNotEmpty()) {
+            container.addView(TextView(context).apply {
+                textSize = 12f
+                text = "Paket otomasi GoSosmed terdeteksi. Wireless Debugging dan Aksesibilitas dikunci agar agent tidak mematikan dirinya sendiri."
+                setPadding(0, 0, 0, smallPad)
+            })
+        }
+
+        for (i in signals.indices) {
+            val sig = signals[i]
+            val blocked = sig in disallowed
+            val cb = CheckBox(context).apply {
+                text = if (blocked) "${labels[i]}\n(diblokir untuk paket otomasi GoSosmed)" else labels[i]
+                isEnabled = !blocked
+                isChecked = !blocked && sig in current
+            }
+            checkboxes.add(cb)
+            container.addView(cb)
+        }
 
         MaterialAlertDialogBuilder(context)
             .setTitle("${entry.label}\n${entry.packageName}")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                checked[which] = isChecked
-            }
+            .setView(ScrollView(context).apply { addView(container) })
             .setPositiveButton("Simpan") { _, _ ->
                 val selected = linkedSetOf<Signal>()
                 for (i in signals.indices) {
-                    if (checked[i]) selected.add(signals[i])
+                    val sig = signals[i]
+                    if (sig !in disallowed && checkboxes[i].isChecked) selected.add(sig)
                 }
                 val newRules = cfg.rules.toMutableMap()
                 if (selected.isEmpty()) {

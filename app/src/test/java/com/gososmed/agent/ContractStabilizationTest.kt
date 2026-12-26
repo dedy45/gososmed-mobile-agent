@@ -1,6 +1,12 @@
 package com.gososmed.agent
 
+import android.view.accessibility.AccessibilityWindowInfo
 import com.gososmed.agent.headless.DisplayPowerManager
+import com.gososmed.agent.hiding.DynamicHidingManager
+import com.gososmed.agent.hiding.HidingConfig
+import com.gososmed.agent.hiding.MemoryHidingConfigStore
+import com.gososmed.agent.hiding.MemoryHidingStore
+import com.gososmed.agent.hiding.Signal
 import com.gososmed.agent.privileged.AdbLocalShell
 import com.gososmed.agent.privileged.AdbPortResolver
 import com.gososmed.agent.privileged.PrivilegedShell
@@ -49,6 +55,8 @@ class ContractStabilizationTest {
         PrivilegedShellHolder.reset()
         AgentUpdateState.resetForTest()
         AgentLog.clear()
+        AgentAccessibilityService.hidingPausedByStealth = false
+        DynamicHidingManager.installForTest(null)
     }
 
     @Test
@@ -579,5 +587,124 @@ class ContractStabilizationTest {
         } finally {
             PrivilegedShellHolder.install(prevShell)
         }
+    }
+
+    @Test
+    fun `orderInteractiveWindows filters YouTube PiP behind primary app while keeping centered dialogs`() {
+        val displayW = 1220
+        val displayH = 2712
+        val instagramFull = AgentAccessibilityService.Companion.WindowRankInfo(
+            type = AccessibilityWindowInfo.TYPE_APPLICATION,
+            layer = 1,
+            isFocused = false,
+            isActive = false,
+            isInPictureInPicture = false,
+            packageName = "com.instagram.android",
+            left = 0, top = 0, right = 1220, bottom = 2712,
+        )
+        val youtubePipFlagged = AgentAccessibilityService.Companion.WindowRankInfo(
+            type = AccessibilityWindowInfo.TYPE_APPLICATION,
+            layer = 9,
+            isFocused = false,
+            isActive = false,
+            isInPictureInPicture = true,
+            packageName = "com.google.android.youtube",
+            left = 793, top = 1848, right = 1172, bottom = 2522,
+        )
+        val youtubePipUnflagged = youtubePipFlagged.copy(isInPictureInPicture = false, layer = 10)
+        val systemUi = AgentAccessibilityService.Companion.WindowRankInfo(
+            type = AccessibilityWindowInfo.TYPE_SYSTEM,
+            layer = 12,
+            isFocused = false,
+            isActive = false,
+            isInPictureInPicture = false,
+            packageName = "com.android.systemui",
+            left = 0, top = 2466, right = 1220, bottom = 2712,
+        )
+        val ordered = AgentAccessibilityService.orderInteractiveWindows(
+            listOf(youtubePipFlagged, youtubePipUnflagged, instagramFull, systemUi),
+            displayW,
+            displayH,
+        )
+        assertEquals(listOf(2, 3), ordered)
+
+        val centeredDialog = AgentAccessibilityService.Companion.WindowRankInfo(
+            type = AccessibilityWindowInfo.TYPE_APPLICATION,
+            layer = 5,
+            isFocused = true,
+            isActive = true,
+            isInPictureInPicture = false,
+            packageName = "com.instagram.android",
+            left = 80, top = 1000, right = 1140, bottom = 1650,
+        )
+        val withDialog = AgentAccessibilityService.orderInteractiveWindows(
+            listOf(instagramFull, centeredDialog, youtubePipUnflagged),
+            displayW,
+            displayH,
+        )
+        assertEquals(listOf(1, 0), withDialog)
+
+        val pipOnly = AgentAccessibilityService.orderInteractiveWindows(listOf(youtubePipFlagged), displayW, displayH)
+        assertEquals(listOf(0), pipOnly)
+    }
+
+    @Test
+    fun `hiding pause reports a11y_paused_by_hiding reason and optional telemetry fields`() {
+        val store = MemoryHidingStore().apply {
+            saveOriginal("secure/enabled_accessibility_services", DynamicHidingManager.SELF_A11Y_COMPONENT)
+        }
+        val manager = DynamicHidingManager(
+            store = store,
+            configStore = MemoryHidingConfigStore(HidingConfig(masterEnabled = true, rules = emptyMap())),
+            shellProvider = { FakeShell { _, _ -> ShellResult(ok = false, exitCode = 255, stdout = "WRITE_SECURE_SETTINGS", stderr = "") } },
+        )
+        assertFalse(manager.hideSignal(Signal.DEVELOPER_OPTIONS, targetPackage = "com.bca"))
+        DynamicHidingManager.installForTest(manager)
+        AgentAccessibilityService.hidingPausedByStealth = true
+
+        val resp = AgentCommand.execute(JSONObject("""{"id":91,"cmd":"package"}"""))
+        assertFalse(resp.optBoolean("ok", true))
+        assertTrue(resp.optString("reason", "").startsWith("a11y_paused_by_hiding:"))
+        val health = resp.getJSONObject("health")
+        assertTrue(health.getBoolean("a11y_paused_by_hiding"))
+        assertTrue(health.getBoolean("hiding_has_saved_keys"))
+        assertTrue(health.getString("hiding_last_error").contains("WRITE_SECURE_SETTINGS"))
+
+        val caps = AgentAccessibilityService.capabilitiesSnapshot(null)
+        assertTrue(caps.getBoolean("a11y_paused_by_hiding"))
+        assertTrue(caps.getBoolean("hiding_has_saved_keys"))
+        assertTrue(caps.getString("hiding_last_error").contains("WRITE_SECURE_SETTINGS"))
+    }
+
+    @Test
+    fun `detectInstalledPlatforms includes shopee and x alongside existing social platforms`() {
+        val installed = setOf(
+            "com.instagram.android",
+            "com.zhiliaoapp.musically",
+            "com.google.android.youtube",
+            "com.facebook.katana",
+            "com.instagram.barcelona",
+            "com.shopee.id",
+            "com.twitter.android",
+        )
+        val detected = DeviceTelemetryHelper.detectInstalledPlatforms { it in installed }
+        assertEquals(
+            listOf("instagram", "tiktok", "youtube", "facebook", "threads", "shopee", "x"),
+            detected,
+        )
+    }
+
+    @Test
+    fun `PowerLeaseController hasActiveCommandLease ignores idle serverModePinned`() {
+        val ctrl = PowerLeaseController(idleGraceMs = 1_000L)
+        ctrl.setServerModePinned(true)
+        assertTrue(ctrl.isActive(nowMs = 0L))
+        assertFalse(ctrl.hasActiveCommandLease(nowMs = 0L))
+
+        ctrl.beginOperation(nowMs = 100L)
+        assertTrue(ctrl.hasActiveCommandLease(nowMs = 100L))
+        ctrl.endOperation(nowMs = 200L)
+        assertTrue(ctrl.hasActiveCommandLease(nowMs = 1_199L))
+        assertFalse(ctrl.hasActiveCommandLease(nowMs = 1_200L))
     }
 }
