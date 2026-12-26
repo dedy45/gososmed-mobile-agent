@@ -57,7 +57,7 @@ Saat koneksi WebSocket terbuka, `AgentWsClient.register()` mengirimkan pesan reg
     "sdk_int": 35,
     "screen": "1220x2712",
     "density": "3.0x",
-    "agent_version": "1.2.24",
+    "agent_version": "1.2.25",
     "installed_platforms": ["com.instagram.android", "com.ss.android.ugc.trill"]
   }
 }
@@ -185,6 +185,7 @@ Eksekusi `shell` berjalan sebagai UID 2000 (`shell`, bukan root) dan divalidasi 
 
 | Kode | Arti |
 |---|---|
+| `a11y_paused_by_hiding` | Layanan Aksesibilitas GoSosmed sedang dijeda sementara oleh **Anti-Deteksi Per-App** (bukan dimatikan manual oleh pengguna) |
 | `a11y_dead` | Service terdaftar aktif di OS tetapi prosesnya mati (perlu toggle Off/On) |
 | `a11y_disabled` | Layanan Aksesibilitas belum diaktifkan di Setelan Android |
 | `not_installed` | Paket aplikasi target tidak terpasang |
@@ -202,7 +203,7 @@ Hasil command `capabilities` (dan `capabilitiesSnapshot` ketika Aksesibilitas be
 ```json
 {
   "protocol_versions": [1, 2],
-  "agent_version": "1.2.24",
+  "agent_version": "1.2.25",
   "api_level": 35,
   "manufacturer": "Xiaomi",
   "model": "2312DRA50G",
@@ -224,7 +225,10 @@ Hasil command `capabilities` (dan `capabilitiesSnapshot` ketika Aksesibilitas be
   "can_inject_input": true,
   "can_screenshot": true,
   "battery_unrestricted": true,
-  "screen_interactive": true
+  "screen_interactive": true,
+  "a11y_paused_by_hiding": false,
+  "hiding_has_saved_keys": false,
+  "hiding_last_error": ""
 }
 ```
 
@@ -345,7 +349,7 @@ Response gagal (`ok: false`):
 
 ### 6.5 Catatan Sinkronisasi Dual-Repo Protocol v2 (`Go` ↔ `APK`)
 
-Kontrak kawat Protocol v2 pada kode APK belum diubah sepihak pada `v1.2.24`. Sebelum mengunci perubahan v2 lintas repo (`gososmed-dev/internal/agenthub` dan `gososmed-mobile-agent`), koordinasikan tabel kompatibilitas dua arah berikut:
+Kontrak kawat Protocol v2 pada kode APK belum diubah sepihak pada `v1.2.25`. Sebelum mengunci perubahan v2 lintas repo (`gososmed-dev/internal/agenthub` dan `gososmed-mobile-agent`), koordinasikan tabel kompatibilitas dua arah berikut:
 
 | Area Schema | Field Sisi Go (`agenthub`) | Field Sisi APK Saat Ini | Strategi Transisi Kompatibel Dua Arah |
 |---|---|---|---|

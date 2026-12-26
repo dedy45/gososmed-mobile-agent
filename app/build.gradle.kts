@@ -36,9 +36,9 @@ android {
         applicationId = "com.gososmed.agent"
         minSdk = 26
         targetSdk = 34
-        // versionCode 78 = 1.2.25-dev.2 (DEV) — edge-anchored PiP guard, safe startup recovery, automation_lease TTL, no social restart while WS connected, and Threads Profile dock tab fix.
-        versionCode = 78
-        versionName = "1.2.25-dev.2"
+        // versionCode 79 = 1.2.25 (STABLE) — promoted from 1.2.25-dev.2 after MuMuPlayer (Android 15) and real-phone 2c76b8a3 (HyperOS OS2.0, Android 15) verification.
+        versionCode = 79
+        versionName = "1.2.25"
         // Single source of truth untuk seluruh domain & paket TWA (Zero-Hardcode).
         // Override saat pindah domain/VPS cukup lewat env var (`GOSOSMED_BASE_DOMAIN` atau
         // per-endpoint `GOSOSMED_*`) atau `-Pgososmed.*` tanpa menyunting kode Kotlin/Manifest.

@@ -11,6 +11,37 @@ dan versi mengikuti [SemVer](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+## [1.2.25] - 2026-12-27 (STABLE)
+
+Rilis produksi stabil (`versionCode = 79`, `versionName = "1.2.25"`) yang mempromosikan seluruh perbaikan teruji dari kanal `v1.2.25-dev.1` hingga `v1.2.25-dev.2` di atas `v1.2.24` (`c8187bb`).
+
+### Ringkasan Perubahan Utama
+- **Guard paket otomasi & merge-safe A11y (`dev.1`):**
+  - Melarang `Signal.ACCESSIBILITY` dan `Signal.WIRELESS_DEBUGGING` pada 7 paket target otomasi GoSosmed (`com.facebook.katana`, `com.instagram.android`, `com.instagram.barcelona`, `com.ss.android.ugc.trill`, `com.shopee.id`, `com.google.android.youtube`, `com.twitter.android`). `getConfig()` membersihkan dan menyimpan ulang config lama; `saveConfig()`, `reconcileWithConfig()`, dan `hideSignal()` memblokir sinyal terlarang; dialog per-app menonaktifkan kedua checkbox tersebut disertai peringatan.
+  - `hideAccessibilitySignal()` dan `restoreAccessibilitySignal()` memisahkan serta menggabungkan ulang komponen GoSosmed (`parseA11yServices()`, `removeSelfA11yService()`, `mergeA11yServices()`) tanpa menghapus layanan aksesibilitas lain milik pengguna, dan hanya mematikan `accessibility_enabled` jika tidak ada layanan lain yang tersisa.
+- **Stabilitas `DynamicHidingManager` & pemulihan A11y (`dev.1`, `dev.2`):**
+  - Menambahkan 9 paket sistem transien (`com.google.android.providers.media.module`, `com.android.intentresolver`, `com.miui.securitycore`, `com.miui.gallery`, `com.google.android.apps.photos`, `com.google.android.documentsui`, `com.android.documentsui`, `com.miui.notification`, `com.miui.powerkeeper`).
+  - `executeRestartCommands()` memakai `am force-stop --user 0` serta `am start --user 0 -n` dan memeriksa `exitCode`, `stdout`, maupun `stderr`. `shouldRestartForLaunch()` melewati restart saat kembali dari paket transien, saat lease otomasi aktif, atau pada 7 paket otomasi ketika `AgentWsClient` terhubung ke server.
+  - `recoverStaleHiddenStateOnStartup()` dilepas dari `onUnbind()`/`onDestroy()`, dijaga `!userDisabled && !hidingPausedByStealth` di `onServiceConnected()` dan `startWatchdog()`, memakai serialisasi `reconcileMutex`, menunggu 5 kegagalan `dumpsys` berturut-turut, dan memakai `force = false` agar cooldown `WRITE_SECURE_SETTINGS` tetap dihormati.
+  - `evaluateWatcherPoll()` memperbarui `protectedPackage` dan `startedAtMs` saat berpindah antar dua aplikasi terlindung dan memulihkan A11y setelah 5 kegagalan `dumpsys` berturut-turut. `reconcileAsyncJob()` memeriksa dan memperbarui `lastObservedPackage` hanya di dalam `reconcileMutex` dan setelah `reconcileWithConfig()` berhasil.
+- **Filter jendela PiP aman untuk modal tengah (`dev.1`, `dev.2`):** `isLikelyPipWindow()` dan `orderInteractiveWindows()` memprioritaskan `isInPictureInPictureMode` (API 26+). Fallback ukuran hanya aktif bila `!isFocused && !isActive`, menempel pada tepi horizontal layar, dan bukan modal tengah. `getAllInteractiveRoots()` dan `waitForNodeDetailed()` memakai urutan ini, dan `dumpWindows()` menambahkan field `isPip`.
+- **Perintah `automation_lease` TTL panjang (`dev.2`):** Perintah service-free non-UI `automation_lease` (`acquire`, `renew`, `release`, `status`, TTL default `180_000 ms`, rentang `10_000..600_000 ms`) menjaga `hasActiveAutomationLeaseGlobal()` tetap aktif melewati jeda upload/verifikasi/LLM lebih dari 30 detik tanpa menahan Wi-Fi lock saat idle.
+- **Diagnostik jeda A11y & paritas platform (`dev.1`):**
+  - Mengembalikan `a11y_paused_by_hiding: dijeda sementara oleh Anti-Deteksi Per-App` saat `svc == null` akibat jeda hiding (bukan `a11y_disabled`).
+  - Menambahkan field opsional `a11y_paused_by_hiding`, `hiding_has_saved_keys`, dan `hiding_last_error` pada `healthSnapshot()`, `capabilitiesSnapshot()`, dan `capabilitiesJson()`.
+  - Memusatkan `SOCIAL_PLATFORM_PACKAGES` di `DeviceTelemetryHelper` (menambahkan `shopee` = `com.shopee.id`, `x` = `com.twitter.android`, `isShopeeInstalled`, dan `isXInstalled`) dan memakainya ulang di `AgentWsClient.installedSocialPlatforms()`.
+- **Tab ke-5 `Profile` Threads `460.0.0.49.74` & kedalaman tree (`dev.2`):** Terbukti dari dump XML nyata `2c76b8a3` (`TOTAL_NODES=93`, `MAX_DEPTH=23`), `barcelona_tab_profile` berada di kedalaman `14` dengan `clickable="false"`, `text=""`, `content-desc=""`, dan `focusable="true"`. `AnnotatedScreenshotHelper` kini membaca `focusable`, mengenali kontrol bernama `focusable` (`tab`/`button`/`btn`, `48..480 × 48..320`) dengan fallback label `resourceId`, serta menaikkan batas kedalaman dari `20` ke `WindowRootCollector.MAX_DEPTH` (`36`).
+
+### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
+- **JVM Unit Test, Build, & Lint:** `gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain` lulus sejak `v1.2.25-dev.2` (`SUITES=48 TESTS=384 FAILURES=0 ERRORS=0 SKIPPED=0`, `0` error `lintVitalRelease`) dan dijalankan ulang untuk bump `1.2.25` (`versionCode = 79`).
+- **HP Fisik `2c76b8a3` (Xiaomi Redmi `2312DRA50G`, HyperOS `OS2.0`, Android 15 API 35, `1220×2712 @ 480dpi`):** Upgrade in-place ke APK bertanda tangan `v1.2.25-dev.2 (78)` (`Success`, data dan pairing utuh). `GoAgentAdbShell` terhubung ke `127.0.0.1:43353`, `AgentAccessibilityService` terikat, overlay 1×1 terpasang, WebSocket `wss://dev-api.bamsbung.id/v1/agent/ws` `paired ✓`. Saat Threads `460.0.0.49.74` dibuka, `TOTAL PSS 57629 KB` (~56 MB), suhu `33.2°C` (`99%`), seluruh setelan A11y dan ADB tetap `1`, nol crash `AndroidRuntime:E` maupun loop `GoAgentHiding`. Dump XML nyata Threads juga membuktikan akar masalah `barcelona_tab_profile`.
+- **MuMuPlayer (`127.0.0.1:16384`, `SM-A156E`, Android 15 API 35, `900×1600 @ 320dpi`):** Pada `v1.2.25-dev.1`, `sanitizeConfig()` membersihkan config kotor di disk, dialog per-app mengunci kedua checkbox, merge-safe startup recovery dan alur hide/restore dengan layanan A11y kedua nyata (`app.lawnchair`) lulus penuh (`a11y_paused_by_hiding`, `hiding_has_saved_keys = true`, restart `--user 0`, pemulihan `allOk=true`), `dumpWindows` melaporkan `"isPip":false`, `waitForNode` `12ms`, dan `health`/`capabilities` memuat ketiga field telemetri baru.
+- **Batas Belum Terverifikasi:**
+  - Pemanggilan `annotatedScreenshot` pada Threads `460.0.0.49.74` dan `automation_lease` lewat backend Go/MCP pada APK rilis bertanda tangan `2c76b8a3` belum dijalankan (perbaikan `barcelona_tab_profile` diverifikasi lewat replay node tree nyata di tes unit JVM).
+  - Skenario PiP YouTube nyata di atas dialog konfirmasi tengah, photo picker HyperOS `OS2.0` + Splash Screen, serta siklus penuh `Signal.ACCESSIBILITY` pada aplikasi perbankan nyata di `2c76b8a3` belum dijalankan agar sesi ADB aktif tidak terputus.
+  - Emisi live `shopee`/`x` pada `installed_platforms` lewat WebSocket backend belum dipantau langsung pada sesi ini.
+  - Variabel lingkungan server `GOSOSMED_AGENT_LATEST_VERSION` dan integrasi panggilan `automation_lease` pada `agentpublish` adalah tugas repositori privat backend terpisah (`AGENTS.md` §1.1).
+
 ## [1.2.25-dev.2] - 2026-12-26 (DEV)
 
 Prerelease dev (`versionCode = 78`, `versionName = "1.2.25-dev.2"`) yang menuntaskan 5 temuan lanjutan pasca uji live `v1.2.25-dev.1` di HP fisik `2c76b8a3` (HyperOS `OS2.0`, Threads `460.0.0.49.74`).
@@ -24,8 +55,8 @@ Prerelease dev (`versionCode = 78`, `versionName = "1.2.25-dev.2"`) yang menunta
 
 ### Verifikasi & Batas Jujur (`AGENTS.md` §2.1)
 - **Dump XML nyata Threads `460.0.0.49.74` (`2c76b8a3`):** Akar masalah terukur langsung (`barcelona_tab_profile` di `[947,2402][1172,2570]`, `focusable="true"`, `clickable="false"`, `content-desc=""`).
-- **JVM Unit Test, Build, & Lint:** Diverifikasi lokal (`gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain`) dengan tes regresi baru untuk kelima perbaikan.
-- **Menunggu verifikasi APK bertanda tangan:** Pemasangan `v1.2.25-dev.2` pada HP fisik `2c76b8a3` untuk memverifikasi `annotatedScreenshot` Threads live, `automation_lease`, PiP YouTube + modal tengah, dan transisi Splash Screen HyperOS `OS2.0`.
+- **JVM Unit Test, Build, & Lint:** `gradle testDebugUnitTest assembleDebug lintVitalRelease --no-daemon --console=plain` lulus (`SUITES=48 TESTS=384 FAILURES=0 ERRORS=0 SKIPPED=0`, `0` error `lintVitalRelease`).
+- **Verifikasi Live HP Fisik `2c76b8a3`:** Upgrade in-place ke APK bertanda tangan `v1.2.25-dev.2 (78)` berhasil (`paired ✓`, ADB `127.0.0.1:43353`, A11y terikat, `TOTAL PSS 57629 KB`, `33.2°C`, nol crash saat membuka Threads).
 
 ## [1.2.25-dev.1] - 2026-12-26 (DEV)
 

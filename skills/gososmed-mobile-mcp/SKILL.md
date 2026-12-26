@@ -34,7 +34,7 @@ GoSosmed MCP Hub menghubungkan model AI langsung ke runtime ponsel Android melal
                         │ (Internal Persistent WebSocket Hub)
                         ▼
 ┌──────────────────────────────────────────────┐
-│        HP Fisik Android (BYOD v1.2.24)       │
+│        HP Fisik Android (BYOD v1.2.25)       │
 │   - AgentAccessibilityService (In-Memory)    │
 │   - AnnotatedScreenshotHelper (ROI Zoom)     │
 │   - Local Wireless ADB Loopback (Port 5555)  │

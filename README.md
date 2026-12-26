@@ -13,14 +13,14 @@ Aplikasi ini menghubungkan HP Android fisik ke server otomasi GoSosmed **tanpa P
 [![System Status](https://img.shields.io/badge/status-status.bamsbung.id-10b981)](https://status.bamsbung.id)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Versi Aktif: `v1.2.24` (Stabil / Production Channel).**
+> **Versi Aktif: `v1.2.25` (Stabil / Production Channel).**
 > Sumber kebenaran versi (*Single Source of Truth*): `app/build.gradle.kts` (`versionName`) dan [GitHub Releases](https://github.com/dedy45/gososmed-mobile-agent/releases).  
 > **Mandiri & Terintegrasi Penuh:** Sejak v0.9.0, transport shell setara ADB UID 2000 terintegrasi langsung di dalam APK. Anda **tidak lagi membutuhkan Shizuku** atau perkakas tambahan pihak ketiga.
 ---
 
 ## 📱 Tangkapan Layar Aplikasi (Referensi Antarmuka v1.2.1)
 
-Antarmuka native Android GoSosmed Agent dirancang dengan tema gelap modern (*modern dark theme*), navigasi intuitif, dan transparansi sistem tingkat enterprise (tangkapan layar diambil dari v1.2.1; v1.2.24 menambahkan panduan Opsi Pengembang dinamis, kartu Anti-Deteksi Per-App, dan tata letak responsif `320dp`):
+Antarmuka native Android GoSosmed Agent dirancang dengan tema gelap modern (*modern dark theme*), navigasi intuitif, dan transparansi sistem tingkat enterprise (tangkapan layar diambil dari v1.2.1; v1.2.25 menambahkan panduan Opsi Pengembang dinamis, kartu Anti-Deteksi Per-App dengan penguncian paket otomasi & merge-safe A11y, filter PiP, `automation_lease`, dan tata letak responsif `320dp`):
 
 | **1. Beranda & Status BYOD** | **2. Setup 3-Langkah** | **3. Telemetri & Kesehatan HP** | **4. Log Realtime & Privasi** |
 |:---:|:---:|:---:|:---:|

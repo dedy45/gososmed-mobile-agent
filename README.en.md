@@ -13,14 +13,14 @@ This application connects physical Android smartphones directly to the GoSosmed 
 [![System Status](https://img.shields.io/badge/status-status.bamsbung.id-10b981)](https://status.bamsbung.id)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Active Version: `v1.2.24` (Stable / Production Channel).**  
+> **Active Version: `v1.2.25` (Stable / Production Channel).**  
 > Single Source of Truth (SSoT): `app/build.gradle.kts` (`versionName`) and [GitHub Releases](https://github.com/dedy45/gososmed-mobile-agent/releases).  
 > **Standalone & Fully Integrated:** Since v0.9.0, privileged shell capabilities equivalent to ADB UID 2000 are built directly into this APK. You **no longer need Shizuku** or external pairing utilities.
 ---
 
 ## 📱 Application Screenshots (UI Reference v1.2.1)
 
-GoSosmed Agent's native Android user interface features a sleek modern dark theme, intuitive navigation, and enterprise-grade transparency (screenshots were captured on v1.2.1; v1.2.24 adds the dynamic Developer Options guide, the Per-App Anti-Detection card, and responsive `320dp` layout fixes):
+GoSosmed Agent's native Android user interface features a sleek modern dark theme, intuitive navigation, and enterprise-grade transparency (screenshots were captured on v1.2.1; v1.2.25 adds the dynamic Developer Options guide, Per-App Anti-Detection with automation-target locks & merge-safe A11y, PiP filtering, `automation_lease`, and responsive `320dp` layout fixes):
 
 | **1. Home & BYOD Status** | **2. 3-Step Setup** | **3. Telemetry & Health** | **4. Live Logs & Privacy** |
 |:---:|:---:|:---:|:---:|
